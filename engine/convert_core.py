@@ -13,6 +13,8 @@ import time
 
 from .io_zip import unzip_to_dir, zip_dir
 
+from .cartridge_reader import read_cartridge, CartridgeModel
+
 
 WEEK_PLAIN = re.compile(r"^\s*week\s*(\d+)\s*$", re.IGNORECASE)
 WEEK_LABELED = re.compile(r"^\s*week\s*(\d+)\s*:\s*(.+)$", re.IGNORECASE)
@@ -357,8 +359,9 @@ def convert_bbraw_with_poptem(
     out_imscc: Path,
     overrides: dict[str, dict[str, object]] | None = None,
     logger=print,
-) -> None:
+) -> CartridgeModel:
     overrides = overrides or {}
+    out_imscc = out_imscc.resolve()
 
     def override_dest(bb_rid: str) -> tuple[int | None, str] | None:
         ov = overrides.get(bb_rid)
@@ -618,6 +621,10 @@ def convert_bbraw_with_poptem(
         out_tree.write(out_manifest, encoding="utf-8", xml_declaration=True)
         zip_dir(out_dir, out_imscc)
         logger(f"Wrote: {out_imscc}")
+
+        # Immediately read the output cartridge so caller can remap resources
+        out_model = read_cartridge(out_imscc, logger=logger)
+        return out_model
 
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
