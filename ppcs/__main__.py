@@ -8,6 +8,7 @@ import logging
 import sys
 from pathlib import Path
 
+from ppcs.ingest import ingest_blackboard
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
@@ -74,17 +75,25 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
+    ingested = ingest_blackboard(input_path)
+
     input_type = "imscc_file" if input_path.is_file() else "extracted_folder"
     summary = {
         "input": {
             "path": str(input_path),
             "absolute_path": str(input_path.resolve()),
             "type": input_type,
-        }
+        },
+        "ingestion": {
+            "root_dir": str(ingested.root_dir),
+            "file_count": len(ingested.file_index),
+            "files": sorted(ingested.file_index.keys()),
+        },
     }
     print(json.dumps(summary, indent=2))
 
     logger.error("Conversion logic not implemented yet.")
+    ingested.cleanup()
     return 1
 
 
