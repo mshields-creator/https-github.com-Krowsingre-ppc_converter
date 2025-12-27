@@ -91,14 +91,14 @@ Use PowerShell or Command Prompt to run the CLI module directly:
 
 ```powershell
 python -m ppcs --help
-python -m ppcs -v input.imscc output.zip
+python -m ppcs -v input.imscc output.imscc
 ```
 
 If you installed the package with `pip`, you can also run:
 
 ```powershell
 ppcs --help
-ppcs -v input.imscc output.zip
+ppcs -v input.imscc output.imscc
 ```
 
 ---
