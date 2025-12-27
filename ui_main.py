@@ -372,7 +372,7 @@ class MainWindow(QMainWindow):
                 return (
                     "Output view\n\n"
                     "Status: Not available yet\n"
-                    "Action: Run Conversion\n"
+                    "Action: Run Conversion, or click 'Read Output (.imscc)'\n"
                 )
 
             if not self.out_reader_state:
@@ -380,7 +380,7 @@ class MainWindow(QMainWindow):
                     "Output view\n\n"
                     f"Output file: {self.out_path_last}\n"
                     "Status: Output not loaded\n"
-                    "Action: Run Conversion (auto-load), or re-run conversion\n"
+                    "Action: Run Conversion (auto-load), or click 'Read Output (.imscc)'\n"
                 )
 
             manifest = (
@@ -440,7 +440,7 @@ class MainWindow(QMainWindow):
                 return (
                     "Unzipped view (Output raw)\n\n"
                     "Status: Not loaded\n"
-                    "Action: Run Conversion\n"
+                    "Action: Run Conversion, or click 'Read Output (.imscc)'\n"
                 )
             return (
                 "Unzipped view (Output raw)\n\n"
@@ -802,7 +802,11 @@ class MainWindow(QMainWindow):
             self._left_find_query = query
             self._left_find_source = source
             self._left_find_index = -1
-            self._left_find_cache = self._left_collect_matches_raw(query) if source == "raw" else self._left_collect_matches_tree(query)
+            self._left_find_cache = (
+                self._left_collect_matches_raw(query)
+                if source == "raw"
+                else self._left_collect_matches_tree(query)
+            )
 
         cache = getattr(self, "_left_find_cache", [])
         if not cache:
@@ -831,7 +835,11 @@ class MainWindow(QMainWindow):
             self._left_find_query = query
             self._left_find_source = source
             self._left_find_index = 0
-            self._left_find_cache = self._left_collect_matches_raw(query) if source == "raw" else self._left_collect_matches_tree(query)
+            self._left_find_cache = (
+                self._left_collect_matches_raw(query)
+                if source == "raw"
+                else self._left_collect_matches_tree(query)
+            )
 
         cache = getattr(self, "_left_find_cache", [])
         if not cache:
@@ -918,7 +926,11 @@ class MainWindow(QMainWindow):
         if rows <= 0:
             return
 
-        self._pdf_find_index = (self._pdf_find_index + 1) % rows if direction == "next" else (self._pdf_find_index - 1) % rows
+        self._pdf_find_index = (
+            (self._pdf_find_index + 1) % rows
+            if direction == "next"
+            else (self._pdf_find_index - 1) % rows
+        )
 
         idx = model.index(self._pdf_find_index, 0)
         res = model.data(idx, QPdfSearchModel.Role.Result)
@@ -1036,6 +1048,13 @@ class MainWindow(QMainWindow):
         read_row.addWidget(self.read_bb_btn)
         read_row.addWidget(self.read_template_btn)
         read_row.addWidget(self.read_btn)
+
+        self.read_out_btn = QPushButton("Read Output (.imscc)")
+        self.read_out_btn.clicked.connect(self.choose_and_read_output)
+        self.read_out_btn.setEnabled(True)
+
+        read_row.addWidget(self.read_out_btn)
+
         read_row.addWidget(self.undo_btn)
         read_row.addWidget(self.redo_btn)
         read_row.addStretch(1)
@@ -1235,6 +1254,8 @@ class MainWindow(QMainWindow):
         self.read_btn.setEnabled(enabled)
         self.read_bb_btn.setEnabled(enabled)
         self.read_template_btn.setEnabled(enabled)
+        self.read_out_btn.setEnabled(enabled)
+
         self.scan_links_btn.setEnabled(enabled)
         self.scan_source.setEnabled(enabled)
 
@@ -1543,7 +1564,7 @@ class MainWindow(QMainWindow):
 
         if mode == "Unzipped view (Output raw)":
             if not self.out_reader_state:
-                self.raw_list.addItem("No output loaded. Run Conversion first.")
+                self.raw_list.addItem("No output loaded. Run Conversion first, or click Read Output (.imscc).")
                 return
             base = self.out_reader_state.bb_root
             for p in self.out_raw_files:
@@ -1593,7 +1614,9 @@ class MainWindow(QMainWindow):
         self.tree.setHeaderLabels(["Blackboard view", "identifier", "type"])
 
         if not self.bb_reader_state:
-            self.tree.addTopLevelItem(QTreeWidgetItem(["No blackboard export loaded. Click Read Blackboard first.", "", ""]))
+            self.tree.addTopLevelItem(
+                QTreeWidgetItem(["No blackboard export loaded. Click Read Blackboard first.", "", ""])
+            )
             self.tree.expandToDepth(1)
             return
 
@@ -1624,7 +1647,9 @@ class MainWindow(QMainWindow):
         self.tree.setHeaderLabels(["Output view", "identifier", "type"])
 
         if not self.out_reader_state:
-            self.tree.addTopLevelItem(QTreeWidgetItem(["No output loaded. Run Conversion first.", "", ""]))
+            self.tree.addTopLevelItem(
+                QTreeWidgetItem(["No output loaded. Run Conversion or click Read Output (.imscc).", "", ""])
+            )
             self.tree.expandToDepth(1)
             return
 
@@ -1748,6 +1773,43 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Read failed", "See log for details.")
         finally:
             self._sync_move_controls()
+
+    def choose_and_read_output(self) -> None:
+        # Prefer the folder where the last converted output was saved
+        start_dir: str
+        if self.out_path_last and self.out_path_last.exists():
+            start_dir = str(self.out_path_last.parent)
+        elif EXPORTS_DIR.exists():
+            start_dir = str(EXPORTS_DIR)
+        else:
+            start_dir = str(APP_BASE)
+
+        p, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select output cartridge",
+            start_dir,
+            "Cartridge (*.imscc)",
+        )
+        if not p:
+            return
+
+        out_path = Path(p).resolve()
+        if not out_path.is_file():
+            QMessageBox.warning(self, "Missing file", f"Output file not found:\n{out_path}")
+            return
+
+        self.log.appendPlainText(f"\nReading output cartridge...\n{out_path}\n")
+        try:
+            out_model = read_cartridge(out_path, logger=lambda s: self.log.appendPlainText(s))
+            self.load_output_cartridge(out_path, out_model=out_model)
+            self.log.appendPlainText(f"Output read complete. Raw files: {len(self.out_raw_files)}\n")
+
+            self.view_mode.setCurrentText("Unzipped view (Output raw)")
+            self.render_current_view()
+        except Exception:
+            tb = traceback.format_exc()
+            self.log.appendPlainText("\nERROR while reading output:\n" + tb)
+            QMessageBox.critical(self, "Read failed", "See log for details.")
 
     def populate_move_combo(self):
         self.move_combo.blockSignals(True)
