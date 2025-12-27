@@ -1,56 +1,57 @@
 # ui_main.py
 from __future__ import annotations
 
-import json
-import traceback
-import sys
-import os
-import shutil
-import io
-import runpy
 import contextlib
+import html as _html
+import io
+import json
+import os
+import runpy
+import shutil
+import sys
+import traceback
 from dataclasses import dataclass
 from pathlib import Path
-import html as _html
 from xml.dom import minidom
 import xml.etree.ElementTree as ET
 
 from PySide6.QtCore import QObject, QThread, Signal, Qt, QUrl
 from PySide6.QtGui import (
-    QPixmap,
-    QImageReader,
     QDesktopServices,
+    QImageReader,
     QKeySequence,
-    QTextDocument,
+    QPixmap,
     QShortcut,
     QTextCursor,
+    QTextDocument,
 )
 from PySide6.QtWidgets import (
     QApplication,
-    QMainWindow,
-    QWidget,
-    QVBoxLayout,
-    QHBoxLayout,
-    QPushButton,
-    QLabel,
     QFileDialog,
-    QPlainTextEdit,
+    QHBoxLayout,
+    QLabel,
     QLineEdit,
-    QMessageBox,
-    QTreeWidget,
-    QTreeWidgetItem,
-    QComboBox,
-    QSplitter,
     QListWidget,
     QListWidgetItem,
-    QTabWidget,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QPlainTextEdit,
+    QComboBox,
     QScrollArea,
+    QSplitter,
+    QTabWidget,
     QTextBrowser,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
 )
 
 # -----------------------------
 # Portable sandbox paths (PPC)
 # -----------------------------
+
 
 def _is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
@@ -150,12 +151,12 @@ except Exception:
 from engine.pipeline import convert_bb_to_populi
 from engine.preview import build_preview, PreviewItem
 from engine.reader import (
-    unzip_to_temp,
+    cleanup_reader_state,
     list_all_files,
     parse_manifest_tree,
-    cleanup_reader_state,
     ReaderState,
     ManifestNode,
+    unzip_to_temp,
 )
 from engine.cartridge_reader import read_cartridge, CartridgeModel
 
@@ -212,6 +213,7 @@ class ScanWorker(QObject):
     Runs tools/scan_video_links.py in-process to avoid calling sys.executable
     (which is PPC.exe in a bundled build and can cause slow recursion).
     """
+
     log = Signal(str)
     done = Signal()
     error = Signal(str)
@@ -282,19 +284,6 @@ class MainWindow(QMainWindow):
         except Exception:
             return raw
 
-    # route FindNext/Prev to preview when Preview tab is active
-    def _on_find_next(self) -> None:
-        if self.right_tabs.currentWidget() is self.preview_host and self._preview_can_find():
-            self._preview_find_next()
-        else:
-            self._left_find_next()
-
-    def _on_find_prev(self) -> None:
-        if self.right_tabs.currentWidget() is self.preview_host and self._preview_can_find():
-            self._preview_find_prev()
-        else:
-            self._left_find_prev()
-
     def _indent_etree(self, elem: ET.Element, level: int = 0) -> None:
         i = "\n" + level * "  "
         if len(elem):
@@ -307,6 +296,19 @@ class MainWindow(QMainWindow):
         else:
             if level and (not elem.tail or not elem.tail.strip()):
                 elem.tail = i
+
+    # route FindNext/Prev to preview when Preview tab is active
+    def _on_find_next(self) -> None:
+        if self.right_tabs.currentWidget() is self.preview_host and self._preview_can_find():
+            self._preview_find_next()
+        else:
+            self._left_find_next()
+
+    def _on_find_prev(self) -> None:
+        if self.right_tabs.currentWidget() is self.preview_host and self._preview_can_find():
+            self._preview_find_prev()
+        else:
+            self._left_find_prev()
 
     def _set_log_view_info(self, text: str) -> None:
         self.log.blockSignals(True)
@@ -324,8 +326,7 @@ class MainWindow(QMainWindow):
         if view_name == "Blackboard view":
             if not self.bb_reader_state:
                 return (
-                    "Blackboard view\n"
-                    "\n"
+                    "Blackboard view\n\n"
                     "Status: Not loaded\n"
                     "Action: Click 'Read Blackboard'\n"
                 )
@@ -335,8 +336,7 @@ class MainWindow(QMainWindow):
                 else "missing"
             )
             return (
-                "Blackboard view\n"
-                "\n"
+                "Blackboard view\n\n"
                 f"BB file: {self.bb_path}\n"
                 f"Unzipped root: {self.bb_reader_state.bb_root}\n"
                 f"Manifest: {manifest}\n"
@@ -347,22 +347,19 @@ class MainWindow(QMainWindow):
         if view_name == "Populi view":
             if not self.bb_path or not self.template_path:
                 return (
-                    "Populi view\n"
-                    "\n"
+                    "Populi view\n\n"
                     "Status: Not ready\n"
                     "Needs: Blackboard export and Populi template selected\n"
                     "Action: Click 'Read Both (Build Populi View)'\n"
                 )
             if not self.preview_items:
                 return (
-                    "Populi view\n"
-                    "\n"
+                    "Populi view\n\n"
                     "Status: Preview not built\n"
                     "Action: Click 'Read Both (Build Populi View)'\n"
                 )
             return (
-                "Populi view\n"
-                "\n"
+                "Populi view\n\n"
                 f"BB file: {self.bb_path}\n"
                 f"Template file: {self.template_path}\n"
                 f"Weeks detected: {len(self.pop_week_numbers)}\n"
@@ -373,19 +370,17 @@ class MainWindow(QMainWindow):
         if view_name == "Output view":
             if not self.out_path_last:
                 return (
-                    "Output view\n"
-                    "\n"
+                    "Output view\n\n"
                     "Status: Not available yet\n"
-                    "Action: Run Conversion\n"
+                    "Action: Run Conversion, or click 'Read Output (.imscc)'\n"
                 )
 
             if not self.out_reader_state:
                 return (
-                    "Output view\n"
-                    "\n"
+                    "Output view\n\n"
                     f"Output file: {self.out_path_last}\n"
                     "Status: Output not loaded\n"
-                    "Action: Run Conversion (auto-load), or re-run conversion\n"
+                    "Action: Run Conversion (auto-load), or click 'Read Output (.imscc)'\n"
                 )
 
             manifest = (
@@ -401,8 +396,7 @@ class MainWindow(QMainWindow):
                 res_count = 0
 
             return (
-                "Output view\n"
-                "\n"
+                "Output view\n\n"
                 f"Output file: {self.out_path_last}\n"
                 f"Unzipped root: {self.out_reader_state.bb_root}\n"
                 f"Manifest: {manifest}\n"
@@ -414,54 +408,45 @@ class MainWindow(QMainWindow):
         if view_name == "Unzipped view (Blackboard raw)":
             if not self.bb_reader_state:
                 return (
-                    "Unzipped view (Blackboard raw)\n"
-                    "\n"
+                    "Unzipped view (Blackboard raw)\n\n"
                     "Status: Not loaded\n"
                     "Action: Click 'Read Blackboard'\n"
                 )
             return (
-                "Unzipped view (Blackboard raw)\n"
-                "\n"
+                "Unzipped view (Blackboard raw)\n\n"
                 f"BB file: {self.bb_path}\n"
                 f"Unzipped root: {self.bb_reader_state.bb_root}\n"
-                f"Raw files: {len(self.bb_raw_files)}\n"
-                "\n"
+                f"Raw files: {len(self.bb_raw_files)}\n\n"
                 "Tip: Select a file to preview it. Ctrl+F searches this list.\n"
             )
 
         if view_name == "Unzipped view (Template raw)":
             if not self.template_reader_state:
                 return (
-                    "Unzipped view (Template raw)\n"
-                    "\n"
+                    "Unzipped view (Template raw)\n\n"
                     "Status: Not loaded\n"
                     "Action: Click 'Read Populi Template'\n"
                 )
             return (
-                "Unzipped view (Template raw)\n"
-                "\n"
+                "Unzipped view (Template raw)\n\n"
                 f"Template file: {self.template_path}\n"
                 f"Unzipped root: {self.template_reader_state.bb_root}\n"
-                f"Raw files: {len(self.template_raw_files)}\n"
-                "\n"
+                f"Raw files: {len(self.template_raw_files)}\n\n"
                 "Tip: Select a file to preview it. Ctrl+F searches this list.\n"
             )
 
         if view_name == "Unzipped view (Output raw)":
             if not self.out_reader_state:
                 return (
-                    "Unzipped view (Output raw)\n"
-                    "\n"
+                    "Unzipped view (Output raw)\n\n"
                     "Status: Not loaded\n"
-                    "Action: Run Conversion\n"
+                    "Action: Run Conversion, or click 'Read Output (.imscc)'\n"
                 )
             return (
-                "Unzipped view (Output raw)\n"
-                "\n"
+                "Unzipped view (Output raw)\n\n"
                 f"Output file: {self.out_path_last}\n"
                 f"Unzipped root: {self.out_reader_state.bb_root}\n"
-                f"Raw files: {len(self.out_raw_files)}\n"
-                "\n"
+                f"Raw files: {len(self.out_raw_files)}\n\n"
                 "Tip: Select a file to preview it. Ctrl+F searches this list.\n"
             )
 
@@ -474,9 +459,7 @@ class MainWindow(QMainWindow):
         doc = Document(str(p))
         parts: list[str] = []
         parts.append("<html><head><meta charset='utf-8'></head><body>")
-        parts.append(
-            "<div style='font-family: Segoe UI, Arial, sans-serif; font-size: 12pt; line-height: 1.4;'>"
-        )
+        parts.append("<div style='font-family: Segoe UI, Arial, sans-serif; font-size: 12pt; line-height: 1.4;'>")
 
         for para in doc.paragraphs:
             if not para.runs:
@@ -663,10 +646,7 @@ class MainWindow(QMainWindow):
             reader = QImageReader(str(p))
             img = reader.read()
             if img.isNull():
-                supported = [
-                    bytes(x).decode("ascii", errors="replace")
-                    for x in QImageReader.supportedImageFormats()
-                ]
+                supported = [bytes(x).decode("ascii", errors="replace") for x in QImageReader.supportedImageFormats()]
                 self._show_preview_widget("text")
                 self.text_view.setPlainText(
                     "Could not load image.\n\n"
@@ -754,7 +734,6 @@ class MainWindow(QMainWindow):
         edit.returnPressed.connect(on_next)
 
         w.setVisible(False)
-
         w._find_edit = edit  # type: ignore[attr-defined]
         return w
 
@@ -823,10 +802,11 @@ class MainWindow(QMainWindow):
             self._left_find_query = query
             self._left_find_source = source
             self._left_find_index = -1
-            if source == "raw":
-                self._left_find_cache = self._left_collect_matches_raw(query)
-            else:
-                self._left_find_cache = self._left_collect_matches_tree(query)
+            self._left_find_cache = (
+                self._left_collect_matches_raw(query)
+                if source == "raw"
+                else self._left_collect_matches_tree(query)
+            )
 
         cache = getattr(self, "_left_find_cache", [])
         if not cache:
@@ -855,10 +835,11 @@ class MainWindow(QMainWindow):
             self._left_find_query = query
             self._left_find_source = source
             self._left_find_index = 0
-            if source == "raw":
-                self._left_find_cache = self._left_collect_matches_raw(query)
-            else:
-                self._left_find_cache = self._left_collect_matches_tree(query)
+            self._left_find_cache = (
+                self._left_collect_matches_raw(query)
+                if source == "raw"
+                else self._left_collect_matches_tree(query)
+            )
 
         cache = getattr(self, "_left_find_cache", [])
         if not cache:
@@ -915,7 +896,6 @@ class MainWindow(QMainWindow):
 
         if _HAS_QT_PDF and self.pdf_view is not None and self.pdf_doc is not None and QPdfSearchModel is not None:
             self._pdf_find(query, direction)
-            return
 
     def _ensure_pdf_search_model(self) -> None:
         if not hasattr(self, "_pdf_search_model"):
@@ -946,10 +926,11 @@ class MainWindow(QMainWindow):
         if rows <= 0:
             return
 
-        if direction == "next":
-            self._pdf_find_index = (self._pdf_find_index + 1) % rows
-        else:
-            self._pdf_find_index = (self._pdf_find_index - 1) % rows
+        self._pdf_find_index = (
+            (self._pdf_find_index + 1) % rows
+            if direction == "next"
+            else (self._pdf_find_index - 1) % rows
+        )
 
         idx = model.index(self._pdf_find_index, 0)
         res = model.data(idx, QPdfSearchModel.Role.Result)
@@ -1067,6 +1048,13 @@ class MainWindow(QMainWindow):
         read_row.addWidget(self.read_bb_btn)
         read_row.addWidget(self.read_template_btn)
         read_row.addWidget(self.read_btn)
+
+        self.read_out_btn = QPushButton("Read Output (.imscc)")
+        self.read_out_btn.clicked.connect(self.choose_and_read_output)
+        self.read_out_btn.setEnabled(True)
+
+        read_row.addWidget(self.read_out_btn)
+
         read_row.addWidget(self.undo_btn)
         read_row.addWidget(self.redo_btn)
         read_row.addStretch(1)
@@ -1266,6 +1254,8 @@ class MainWindow(QMainWindow):
         self.read_btn.setEnabled(enabled)
         self.read_bb_btn.setEnabled(enabled)
         self.read_template_btn.setEnabled(enabled)
+        self.read_out_btn.setEnabled(enabled)
+
         self.scan_links_btn.setEnabled(enabled)
         self.scan_source.setEnabled(enabled)
 
@@ -1454,7 +1444,13 @@ class MainWindow(QMainWindow):
 
         self.tree.clear()
         self.raw_list.clear()
-        self.view_mode.setCurrentIndex(0)
+
+        self.view_mode.blockSignals(True)
+        try:
+            self.view_mode.setCurrentIndex(0)
+        finally:
+            self.view_mode.blockSignals(False)
+
         self.raw_list.hide()
         self.tree.show()
 
@@ -1480,8 +1476,7 @@ class MainWindow(QMainWindow):
         self.left_find_bar.setVisible(False)
         self.preview_find_bar.setVisible(False)
 
-        self._sync_move_controls()
-        self._set_log_view_info(self._build_info_for_view(self.view_mode.currentText().strip()))
+        self.render_current_view()
 
     # ---------- overrides ----------
     def overrides_path(self) -> Path | None:
@@ -1569,7 +1564,7 @@ class MainWindow(QMainWindow):
 
         if mode == "Unzipped view (Output raw)":
             if not self.out_reader_state:
-                self.raw_list.addItem("No output loaded. Run Conversion first.")
+                self.raw_list.addItem("No output loaded. Run Conversion first, or click Read Output (.imscc).")
                 return
             base = self.out_reader_state.bb_root
             for p in self.out_raw_files:
@@ -1653,7 +1648,7 @@ class MainWindow(QMainWindow):
 
         if not self.out_reader_state:
             self.tree.addTopLevelItem(
-                QTreeWidgetItem(["No output loaded. Run Conversion first.", "", ""])
+                QTreeWidgetItem(["No output loaded. Run Conversion or click Read Output (.imscc).", "", ""])
             )
             self.tree.expandToDepth(1)
             return
@@ -1779,6 +1774,43 @@ class MainWindow(QMainWindow):
         finally:
             self._sync_move_controls()
 
+    def choose_and_read_output(self) -> None:
+        # Prefer the folder where the last converted output was saved
+        start_dir: str
+        if self.out_path_last and self.out_path_last.exists():
+            start_dir = str(self.out_path_last.parent)
+        elif EXPORTS_DIR.exists():
+            start_dir = str(EXPORTS_DIR)
+        else:
+            start_dir = str(APP_BASE)
+
+        p, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select output cartridge",
+            start_dir,
+            "Cartridge (*.imscc)",
+        )
+        if not p:
+            return
+
+        out_path = Path(p).resolve()
+        if not out_path.is_file():
+            QMessageBox.warning(self, "Missing file", f"Output file not found:\n{out_path}")
+            return
+
+        self.log.appendPlainText(f"\nReading output cartridge...\n{out_path}\n")
+        try:
+            out_model = read_cartridge(out_path, logger=lambda s: self.log.appendPlainText(s))
+            self.load_output_cartridge(out_path, out_model=out_model)
+            self.log.appendPlainText(f"Output read complete. Raw files: {len(self.out_raw_files)}\n")
+
+            self.view_mode.setCurrentText("Unzipped view (Output raw)")
+            self.render_current_view()
+        except Exception:
+            tb = traceback.format_exc()
+            self.log.appendPlainText("\nERROR while reading output:\n" + tb)
+            QMessageBox.critical(self, "Read failed", "See log for details.")
+
     def populate_move_combo(self):
         self.move_combo.blockSignals(True)
         try:
@@ -1893,14 +1925,19 @@ class MainWindow(QMainWindow):
 
         if text.startswith("Course Overview >"):
             sec = text.split(">", 1)[1].strip()
-            return (None, sec)
+            return (None, sec) if sec else None
 
         if text.startswith("Week "):
-            left, right = text.split(">", 1)
-            wk_str = left.strip().split()[1]
-            wk = int(wk_str)
-            sec = right.strip()
-            return (wk, sec)
+            try:
+                left, right = text.split(">", 1)
+                parts = left.strip().split()
+                if len(parts) < 2:
+                    return None
+                wk = int(parts[1])
+                sec = right.strip()
+                return (wk, sec) if sec else None
+            except Exception:
+                return None
 
         return None
 
@@ -2024,10 +2061,20 @@ class MainWindow(QMainWindow):
 
         self.worker.done.connect(self.thread.quit)
         self.worker.error.connect(self.thread.quit)
+
         self.thread.finished.connect(self.thread.deleteLater)
-        self.thread.finished.connect(self.worker.deleteLater)  # type: ignore[arg-type]
+        self.thread.finished.connect(self._on_conversion_thread_finished)
 
         self.thread.start()
+
+    def _on_conversion_thread_finished(self) -> None:
+        try:
+            if self.worker is not None:
+                self.worker.deleteLater()
+        except Exception:
+            pass
+        self.worker = None
+        self.thread = None
 
     def on_done_model(self, model_obj: object) -> None:
         if isinstance(model_obj, CartridgeModel):

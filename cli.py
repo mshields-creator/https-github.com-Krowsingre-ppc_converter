@@ -4,80 +4,75 @@ from __future__ import annotations
 from pathlib import Path
 import argparse
 
-from engine.convert_core import convert_bbraw_with_poptem
+from engine.pipeline import convert_bb_to_populi
 
 
-def _cartridge_root_from_input(bb_imscc: Path) -> Path:
+def _resolve_out_path(bb_imscc: Path, raw_out: str | None) -> Path:
     """
-    Cartridge root = parent of the folder containing the input .imscc.
-
-    Example:
-      cartridges/bb_cart/input.imscc  -> cartridges/
+    Output path rules:
+    - Default: <bb_imscc.parent>/converted.imscc
+    - If user provides only a filename: save it in <bb_imscc.parent>
+    - If user provides a relative path with folders: treat it as relative to CWD
+      (so power users can do ".\\somewhere\\out.imscc")
+    - If user provides an absolute path: use it.
     """
-    return bb_imscc.parent.parent.resolve()
+    default_path = bb_imscc.resolve().parent / "converted.imscc"
 
+    if raw_out is None:
+        # Prompt the user
+        entered = input(f"Output file [{default_path.name}]: ").strip()
+        if not entered:
+            return default_path
 
-def _resolve_output_path(bb_imscc: Path, user_value: str | None) -> Path:
-    """
-    Rules:
-      - Default: <cartridge_root>/converted.imscc
-      - If user_value is empty/None: default
-      - If user_value is a filename only: <cartridge_root>/<user_value>
-      - If user_value is a directory: <that_dir>/converted.imscc
-      - If user_value is a path to a file: use it as given
-    """
-    root = _cartridge_root_from_input(bb_imscc)
-    default = (root / "converted.imscc").resolve()
+        p = Path(entered)
 
-    if user_value is None:
-        return default
+        # If they typed just a filename, keep it in cartridge folder
+        if len(p.parts) == 1 and not p.is_absolute():
+            return bb_imscc.resolve().parent / p.name
 
-    s = user_value.strip()
-    if not s:
-        return default
+        # Otherwise respect what they typed (relative paths stay relative to CWD)
+        return p.resolve() if p.is_absolute() else p
 
-    p = Path(s)
+    # out_imscc provided on command line
+    p = Path(raw_out)
 
-    # If they typed an existing directory, put converted.imscc in it
-    if p.exists() and p.is_dir():
-        return (p / "converted.imscc").resolve()
+    if len(p.parts) == 1 and not p.is_absolute():
+        return bb_imscc.resolve().parent / p.name
 
-    # If they typed a trailing slash, treat as directory intent
-    if s.endswith(("/", "\\")):
-        return (p / "converted.imscc").resolve()
-
-    # If it's just a bare filename, save it in the cartridge root
-    if p.parent == Path("."):
-        return (root / p.name).resolve()
-
-    # Otherwise treat as explicit file path
-    return p.resolve()
+    return p.resolve() if p.is_absolute() else p
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="PPCs legacy template-based converter")
-    ap.add_argument("bb_imscc", help="Path to Blackboard .imscc export")
-    ap.add_argument("pop_template_imscc", help="Path to Populi template .imscc")
-    ap.add_argument("out_imscc", nargs="?", default=None, help="(Optional) Output .imscc path")
-    args = ap.parse_args()
+    p = argparse.ArgumentParser(description="PPCs converter (CLI)")
+    p.add_argument("bb_imscc", help="Path to Blackboard .imscc export")
+    p.add_argument("pop_template_imscc", help="Path to Populi template .imscc")
+    p.add_argument(
+        "out_imscc",
+        nargs="?",
+        default=None,
+        help="Optional output .imscc path. If omitted, you will be prompted.",
+    )
+    p.add_argument(
+        "--overrides",
+        default=None,
+        help="Optional overrides JSON path. If omitted, uses the default sandbox overrides location if applicable.",
+    )
 
-    bb_path = Path(args.bb_imscc).resolve()
-    template_path = Path(args.pop_template_imscc).resolve()
+    args = p.parse_args()
 
-    # Prompt only if they didn't provide out_imscc
-    if args.out_imscc is None:
-        default_out = (_cartridge_root_from_input(bb_path) / "converted.imscc").resolve()
-        entered = input(
-            f"Output file [{default_out.name}] (default saves to: {default_out.parent}): "
-        ).strip()
-        out_path = _resolve_output_path(bb_path, entered)
-    else:
-        out_path = _resolve_output_path(bb_path, args.out_imscc)
+    bb_path = Path(args.bb_imscc)
+    pop_path = Path(args.pop_template_imscc)
 
-    convert_bbraw_with_poptem(
-        bb_imscc=bb_path,
-        pop_template_imscc=template_path,
+    out_path = _resolve_out_path(bb_path, args.out_imscc)
+
+    overrides_path = Path(args.overrides) if args.overrides else None
+
+    convert_bb_to_populi(
+        bb_cartridge=bb_path,
+        pop_template=pop_path,
         out_imscc=out_path,
+        overrides_path=overrides_path,
+        logger=print,
     )
 
 
