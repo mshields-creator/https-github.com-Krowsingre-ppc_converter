@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+
+# Local work / diagnostics
+_in/
+_out/
+data/work/
+*.zip
+missing_in_output.txt
+in_files.txt
+out_files.txt
+
+# OS
+.DS_Store
+Thumbs.db
