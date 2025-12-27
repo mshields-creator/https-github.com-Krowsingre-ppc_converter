@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from ppcs.ingest import ingest_blackboard
+from ppcs.populi import create_populi_structure
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
@@ -44,6 +45,10 @@ def build_parser() -> argparse.ArgumentParser:
         "input_path",
         help="Path to a Blackboard .imscc export file or extracted folder.",
     )
+    parser.add_argument(
+        "output_dir",
+        help="Destination directory for the Populi cartridge structure.",
+    )
     return parser
 
 
@@ -75,14 +80,21 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
+    output_dir = Path(args.output_dir)
     ingested = ingest_blackboard(input_path)
 
     input_type = "imscc_file" if input_path.is_file() else "extracted_folder"
+    create_populi_structure(output_dir)
+
     summary = {
         "input": {
             "path": str(input_path),
             "absolute_path": str(input_path.resolve()),
             "type": input_type,
+        },
+        "output": {
+            "path": str(output_dir),
+            "absolute_path": str(output_dir.resolve()),
         },
         "ingestion": {
             "root_dir": str(ingested.root_dir),
