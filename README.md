@@ -87,20 +87,48 @@ Not all Blackboard content types are currently supported. Some elements may requ
 
 ## Running the CLI on Windows
 
-Use PowerShell or Command Prompt to run the CLI module directly:
+PPCs is designed to be portable and can be run without installation when executed from its directory. Use **PowerShell** or **Command Prompt**.
 
-```powershell
+### Portable (no installation)
+
+When running PPCs directly from a folder (for example, from a flash drive or extracted archive), invoke the module through Python:
+
 python -m ppcs --help
 python -m ppcs -v input.imscc output.imscc
-```
 
-If you installed the package with `pip`, you can also run:
+arduino
+Copy code
 
-```powershell
+Requirements:
+- Python 3.x available on the system PATH
+- The `ppcs` package present in the working directory or Python module path
+
+### Installed via pip
+
+If PPCs has been installed using `pip`, a command-line entry point is registered automatically:
+
 ppcs --help
 ppcs -v input.imscc output.imscc
-```
 
+vbnet
+Copy code
+
+Requirements:
+- Python installed on the system
+- The Python Scripts directory available on PATH (handled automatically by pip in most cases)
+
+### Bundled executable (optional)
+
+If using a packaged executable build (for example, created with PyInstaller), run the executable directly:
+
+ppcs.exe --help
+ppcs.exe -v input.imscc output.imscc
+
+csharp
+Copy code
+
+In this mode, Python is not required to be installed on the system.
+```
 ---
 
 ## Disclaimer
