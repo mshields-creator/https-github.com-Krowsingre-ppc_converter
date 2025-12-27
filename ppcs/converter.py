@@ -45,6 +45,29 @@ def _destination_root(output_dir: Path, source_path: Path) -> Path:
     return output_dir / "content" / "files"
 
 
+def copy_raw_files(
+    ingested: IngestedCartridge,
+    output_dir: Path,
+    logger: logging.Logger,
+) -> tuple[Path, ...]:
+    """Copy all discovered files into a raw mirror for debugging and parity."""
+    raw_root = output_dir / "_raw_copy"
+    copied_files: list[Path] = []
+
+    for relative_path, source_path in ingested.file_index.items():
+        relative = Path(relative_path)
+        if not _is_safe_relative(relative):
+            logger.warning("Skipping unsafe raw path: %s", relative_path)
+            continue
+
+        destination_path = raw_root / relative
+        destination_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source_path, destination_path)
+        copied_files.append(destination_path)
+
+    return tuple(copied_files)
+
+
 def copy_static_content(
     ingested: IngestedCartridge,
     output_dir: Path,
