@@ -8,6 +8,7 @@ import logging
 import sys
 from pathlib import Path
 
+from ppcs.converter import copy_static_content
 from ppcs.ingest import ingest_blackboard
 from ppcs.populi import create_populi_structure
 
@@ -86,6 +87,11 @@ def main(argv: list[str] | None = None) -> int:
     input_type = "imscc_file" if input_path.is_file() else "extracted_folder"
     create_populi_structure(output_dir)
 
+    try:
+        report = copy_static_content(ingested, output_dir, logger)
+    finally:
+        ingested.cleanup()
+
     summary = {
         "input": {
             "path": str(input_path),
@@ -101,12 +107,14 @@ def main(argv: list[str] | None = None) -> int:
             "file_count": len(ingested.file_index),
             "files": sorted(ingested.file_index.keys()),
         },
+        "conversion": {
+            "copied_count": len(report.copied_files),
+            "copied_files": [str(path) for path in report.copied_files],
+            "skipped_resources": list(report.skipped_resources),
+        },
     }
     print(json.dumps(summary, indent=2))
-
-    logger.error("Conversion logic not implemented yet.")
-    ingested.cleanup()
-    return 1
+    return 0
 
 
 if __name__ == "__main__":
