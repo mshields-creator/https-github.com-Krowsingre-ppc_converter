@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 import sys
 from pathlib import Path
 
-from ppcs.converter import copy_static_content
+from ppcs.converter import copy_raw_files, copy_static_content
 from ppcs.ingest import ingest_blackboard
 from ppcs.populi import create_populi_structure
 
@@ -42,27 +41,36 @@ def build_parser() -> argparse.ArgumentParser:
         default=0,
         help="Increase verbosity (-v for info, -vv for debug).",
     )
-    parser.add_argument(
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    convert_parser = subparsers.add_parser(
+        "convert",
+        help="Convert a Blackboard export into a Populi cartridge.",
+    )
+    convert_parser.add_argument(
         "input_path",
         help="Path to a Blackboard .imscc export file or extracted folder.",
     )
-    parser.add_argument(
+    convert_parser.add_argument(
         "output_dir",
         help="Destination directory for the Populi cartridge structure.",
     )
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
+class _WarningCaptureHandler(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(level=logging.WARNING)
+        self.records: list[logging.LogRecord] = []
 
-    configure_logging(args.verbose)
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.levelno >= logging.WARNING:
+            self.records.append(record)
 
-    logger = logging.getLogger("ppcs")
+
+def _run_convert(input_path: Path, output_dir: Path) -> int:
+    logger = logging.getLogger("ppcs.convert")
     logger.info("Starting PPCs converter")
 
-    input_path = Path(args.input_path)
     if not input_path.exists():
         logger.error("Input path does not exist: %s", input_path)
         print(f"error: input path does not exist: {input_path}", file=sys.stderr)
@@ -81,40 +89,49 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    output_dir = Path(args.output_dir)
-    ingested = ingest_blackboard(input_path)
-
-    input_type = "imscc_file" if input_path.is_file() else "extracted_folder"
-    create_populi_structure(output_dir)
+    warning_handler = _WarningCaptureHandler()
+    logger.addHandler(warning_handler)
 
     try:
-        report = copy_static_content(ingested, output_dir, logger)
+        ingested = ingest_blackboard(input_path)
+        input_type = "imscc_file" if input_path.is_file() else "extracted_folder"
+        create_populi_structure(output_dir)
+
+        try:
+            raw_copies = copy_raw_files(ingested, output_dir, logger)
+            report = copy_static_content(ingested, output_dir, logger)
+        finally:
+            ingested.cleanup()
     finally:
-        ingested.cleanup()
+        logger.removeHandler(warning_handler)
 
     summary = {
-        "input": {
-            "path": str(input_path),
-            "absolute_path": str(input_path.resolve()),
-            "type": input_type,
-        },
-        "output": {
-            "path": str(output_dir),
-            "absolute_path": str(output_dir.resolve()),
-        },
-        "ingestion": {
-            "root_dir": str(ingested.root_dir),
-            "file_count": len(ingested.file_index),
-            "files": sorted(ingested.file_index.keys()),
-        },
-        "conversion": {
-            "copied_count": len(report.copied_files),
-            "copied_files": [str(path) for path in report.copied_files],
-            "skipped_resources": list(report.skipped_resources),
-        },
+        "input_path": str(input_path),
+        "input_type": input_type,
+        "output_dir": str(output_dir),
+        "files_discovered": len(ingested.file_index),
+        "raw_copied": len(raw_copies),
+        "manifest_copied": len(report.copied_files),
+        "skipped_resources": len(report.skipped_resources),
+        "warnings": len(warning_handler.records),
     }
-    print(json.dumps(summary, indent=2))
+
+    print("Conversion summary:")
+    for key, value in summary.items():
+        print(f"  {key}: {value}")
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    configure_logging(args.verbose)
+
+    if args.command == "convert":
+        return _run_convert(Path(args.input_path), Path(args.output_dir))
+
+    return 2
 
 
 if __name__ == "__main__":
