@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest identifier="bb-fixture-001">
+  <organizations>
+    <organization>
+      <title>Blackboard Fixture Course</title>
+    </organization>
+  </organizations>
+  <resources>
+    <resource identifier="res-web" type="webcontent" href="index.html">
+      <file href="index.html"/>
+      <file href="files/handout.pdf"/>
+    </resource>
+  </resources>
+</manifest>

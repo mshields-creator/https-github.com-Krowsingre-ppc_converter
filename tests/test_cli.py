@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from ppcs.__main__ import main
@@ -66,3 +67,27 @@ def test_cli_convert_copies_raw_files(tmp_path: Path) -> None:
     assert "Conversion summary" in result.stdout
     assert (output_dir / "_raw_copy" / "index.html").is_file()
     assert (output_dir / "_raw_copy" / "docs" / "lesson.html").is_file()
+
+
+def test_cli_convert_blackboard_fixture_uses_tempfile() -> None:
+    fixture_dir = Path(__file__).resolve().parent / "fixtures" / "blackboard"
+
+    with tempfile.TemporaryDirectory(prefix="ppcs-output-") as temp_dir:
+        output_dir = Path(temp_dir)
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "ppcs",
+                "convert",
+                str(fixture_dir),
+                str(output_dir),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+        assert "Conversion summary" in result.stdout
+        assert (output_dir / "content" / "pages" / "index.html").is_file()
+        assert (output_dir / "content" / "files" / "files" / "handout.pdf").is_file()
