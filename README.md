@@ -85,6 +85,24 @@ Not all Blackboard content types are currently supported. Some elements may requ
 
 ---
 
+## Running the CLI on Windows
+
+Use PowerShell or Command Prompt to run the CLI module directly:
+
+```powershell
+python -m ppcs --help
+python -m ppcs -v input.imscc output.zip
+```
+
+If you installed the package with `pip`, you can also run:
+
+```powershell
+ppcs --help
+ppcs -v input.imscc output.zip
+```
+
+---
+
 ## Disclaimer
 
 Populi and Blackboard are third-party platforms. This project is not affiliated with, endorsed by, or supported by either company.
