@@ -157,6 +157,7 @@ from engine.reader import (
     ReaderState,
     ManifestNode,
 )
+from engine.cartridge_reader import read_cartridge, CartridgeModel
 
 
 @dataclass
@@ -169,6 +170,7 @@ class MoveAction:
 class Worker(QObject):
     log = Signal(str)
     done = Signal(str)
+    done_model = Signal(object)  # CartridgeModel
     error = Signal(str)
 
     def __init__(
@@ -197,6 +199,9 @@ class Worker(QObject):
                 overrides_path=self.overrides_path,
                 logger=logger,
             )
+
+            out_model = read_cartridge(self.out_path, logger=logger)
+            self.done_model.emit(out_model)
             self.done.emit(str(self.out_path))
         except Exception:
             self.error.emit(traceback.format_exc())
@@ -235,7 +240,6 @@ class ScanWorker(QObject):
 
             old_argv = sys.argv[:]
             try:
-                # Most scripts expect argv[0]=script, argv[1]=target
                 sys.argv = [str(self.scanner_script), str(self.imscc_path)]
                 with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
                     runpy.run_path(str(self.scanner_script), run_name="__main__")
@@ -248,10 +252,8 @@ class ScanWorker(QObject):
             if out_txt:
                 self.log.emit(out_txt)
             if err_txt:
-                # Treat stderr as useful info, but also as failure signal if it looks like a traceback
                 self.log.emit("\n[scanner stderr]\n" + err_txt)
 
-            # If the scanner raised, we already jumped to except. If it printed errors only, still succeed.
             self.done.emit()
         except Exception:
             self.error.emit(traceback.format_exc())
@@ -368,6 +370,47 @@ class MainWindow(QMainWindow):
                 f"Overrides loaded: {len(self.overrides)}\n"
             )
 
+        if view_name == "Output view":
+            if not self.out_path_last:
+                return (
+                    "Output view\n"
+                    "\n"
+                    "Status: Not available yet\n"
+                    "Action: Run Conversion\n"
+                )
+
+            if not self.out_reader_state:
+                return (
+                    "Output view\n"
+                    "\n"
+                    f"Output file: {self.out_path_last}\n"
+                    "Status: Output not loaded\n"
+                    "Action: Run Conversion (auto-load), or re-run conversion\n"
+                )
+
+            manifest = (
+                "present"
+                if (self.out_reader_state.manifest_path and self.out_reader_state.manifest_path.exists())
+                else "missing"
+            )
+
+            res_count = 0
+            try:
+                res_count = len(self.out_model.resources_by_id) if self.out_model else 0
+            except Exception:
+                res_count = 0
+
+            return (
+                "Output view\n"
+                "\n"
+                f"Output file: {self.out_path_last}\n"
+                f"Unzipped root: {self.out_reader_state.bb_root}\n"
+                f"Manifest: {manifest}\n"
+                f"Manifest nodes: {len(self.out_tree)}\n"
+                f"Raw files: {len(self.out_raw_files)}\n"
+                f"Parsed resources: {res_count}\n"
+            )
+
         if view_name == "Unzipped view (Blackboard raw)":
             if not self.bb_reader_state:
                 return (
@@ -400,6 +443,24 @@ class MainWindow(QMainWindow):
                 f"Template file: {self.template_path}\n"
                 f"Unzipped root: {self.template_reader_state.bb_root}\n"
                 f"Raw files: {len(self.template_raw_files)}\n"
+                "\n"
+                "Tip: Select a file to preview it. Ctrl+F searches this list.\n"
+            )
+
+        if view_name == "Unzipped view (Output raw)":
+            if not self.out_reader_state:
+                return (
+                    "Unzipped view (Output raw)\n"
+                    "\n"
+                    "Status: Not loaded\n"
+                    "Action: Run Conversion\n"
+                )
+            return (
+                "Unzipped view (Output raw)\n"
+                "\n"
+                f"Output file: {self.out_path_last}\n"
+                f"Unzipped root: {self.out_reader_state.bb_root}\n"
+                f"Raw files: {len(self.out_raw_files)}\n"
                 "\n"
                 "Tip: Select a file to preview it. Ctrl+F searches this list.\n"
             )
@@ -929,6 +990,12 @@ class MainWindow(QMainWindow):
         self.bb_reader_state: ReaderState | None = None
         self.template_reader_state: ReaderState | None = None
 
+        self.out_reader_state: ReaderState | None = None
+        self.out_raw_files: list[Path] = []
+        self.out_tree: list[ManifestNode] = []
+        self.out_model: CartridgeModel | None = None
+        self.out_path_last: Path | None = None
+
         self.bb_raw_files: list[Path] = []
         self.template_raw_files: list[Path] = []
         self.bb_tree: list[ManifestNode] = []
@@ -1004,7 +1071,7 @@ class MainWindow(QMainWindow):
         read_row.addWidget(self.redo_btn)
         read_row.addStretch(1)
 
-        # Video scan row is placed below read_row (as requested earlier)
+        # Video scan row is placed below read_row
         scan_row = QHBoxLayout()
         layout.addLayout(scan_row)
 
@@ -1058,8 +1125,10 @@ class MainWindow(QMainWindow):
             [
                 "Populi view",
                 "Blackboard view",
+                "Output view",
                 "Unzipped view (Blackboard raw)",
                 "Unzipped view (Template raw)",
+                "Unzipped view (Output raw)",
             ]
         )
         self.view_mode.currentIndexChanged.connect(self.on_view_mode_changed)
@@ -1190,7 +1259,6 @@ class MainWindow(QMainWindow):
 
     # ---------- Scan: Video links ----------
     def _scanner_script_path(self) -> Path:
-        # Portable: PPC/tools/scan_video_links.py
         return TOOLS_DIR / "scan_video_links.py"
 
     def _set_main_controls_enabled(self, enabled: bool) -> None:
@@ -1284,6 +1352,12 @@ class MainWindow(QMainWindow):
             pass
 
         try:
+            if self.out_reader_state is not None:
+                cleanup_reader_state(self.out_reader_state)
+        except Exception:
+            pass
+
+        try:
             if self.thread is not None and self.thread.isRunning():
                 self.thread.quit()
                 self.thread.wait(1500)
@@ -1344,6 +1418,12 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
+        if self.out_reader_state is not None:
+            try:
+                cleanup_reader_state(self.out_reader_state)
+            except Exception:
+                pass
+
         _wipe_dir_contents(WORK_DIR)
 
         self.bb_path = None
@@ -1365,6 +1445,12 @@ class MainWindow(QMainWindow):
         self.bb_raw_files = []
         self.template_raw_files = []
         self.bb_tree = []
+
+        self.out_reader_state = None
+        self.out_raw_files = []
+        self.out_tree = []
+        self.out_model = None
+        self.out_path_last = None
 
         self.tree.clear()
         self.raw_list.clear()
@@ -1434,7 +1520,11 @@ class MainWindow(QMainWindow):
     def render_current_view(self):
         mode = self.view_mode.currentText().strip()
 
-        if mode in {"Unzipped view (Blackboard raw)", "Unzipped view (Template raw)"}:
+        if mode in {
+            "Unzipped view (Blackboard raw)",
+            "Unzipped view (Template raw)",
+            "Unzipped view (Output raw)",
+        }:
             self.tree.hide()
             self.raw_list.show()
             self.apply_move_btn.setEnabled(False)
@@ -1448,6 +1538,12 @@ class MainWindow(QMainWindow):
         if mode == "Blackboard view":
             self.apply_move_btn.setEnabled(False)
             self.render_blackboard_view()
+            self._set_log_view_info(self._build_info_for_view(mode))
+            return
+
+        if mode == "Output view":
+            self.apply_move_btn.setEnabled(False)
+            self.render_output_view()
             self._set_log_view_info(self._build_info_for_view(mode))
             return
 
@@ -1465,6 +1561,18 @@ class MainWindow(QMainWindow):
                 return
             base = self.template_reader_state.bb_root
             for p in self.template_raw_files:
+                rel = p.relative_to(base).as_posix()
+                it = QListWidgetItem(rel)
+                it.setData(Qt.UserRole, str(p))
+                self.raw_list.addItem(it)
+            return
+
+        if mode == "Unzipped view (Output raw)":
+            if not self.out_reader_state:
+                self.raw_list.addItem("No output loaded. Run Conversion first.")
+                return
+            base = self.out_reader_state.bb_root
+            for p in self.out_raw_files:
                 rel = p.relative_to(base).as_posix()
                 it = QListWidgetItem(rel)
                 it.setData(Qt.UserRole, str(p))
@@ -1535,6 +1643,39 @@ class MainWindow(QMainWindow):
                 add_node(item, ch)
 
         for n in self.bb_tree:
+            add_node(top, n)
+
+        self.tree.expandToDepth(3)
+
+    def render_output_view(self):
+        self.tree.clear()
+        self.tree.setHeaderLabels(["Output view", "identifier", "type"])
+
+        if not self.out_reader_state:
+            self.tree.addTopLevelItem(
+                QTreeWidgetItem(["No output loaded. Run Conversion first.", "", ""])
+            )
+            self.tree.expandToDepth(1)
+            return
+
+        top = QTreeWidgetItem(["imsmanifest.xml", "", ""])
+        self.tree.addTopLevelItem(top)
+
+        if not self.out_tree:
+            msg = "Manifest missing or could not be parsed."
+            if self.out_reader_state.manifest_path and self.out_reader_state.manifest_path.exists():
+                msg = "Manifest present but could not be parsed."
+            top.addChild(QTreeWidgetItem([msg, "", ""]))
+            self.tree.expandToDepth(2)
+            return
+
+        def add_node(parent: QTreeWidgetItem, n: ManifestNode):
+            item = QTreeWidgetItem([n.title, n.ref, n.kind])
+            parent.addChild(item)
+            for ch in n.children:
+                add_node(item, ch)
+
+        for n in self.out_tree:
             add_node(top, n)
 
         self.tree.expandToDepth(3)
@@ -1837,6 +1978,22 @@ class MainWindow(QMainWindow):
         self.log.appendPlainText(f"Redo: applied {len(action.bb_ids)} item(s)")
         self._sync_move_controls()
 
+    # ---------- output loading ----------
+    def load_output_cartridge(self, out_path: Path, out_model: CartridgeModel | None = None) -> None:
+        if self.out_reader_state is not None:
+            try:
+                cleanup_reader_state(self.out_reader_state)
+            except Exception:
+                pass
+            self.out_reader_state = None
+
+        self.out_path_last = out_path
+        self.out_model = out_model
+
+        self.out_reader_state = unzip_to_temp(out_path)
+        self.out_raw_files = list_all_files(self.out_reader_state.bb_root)
+        self.out_tree = parse_manifest_tree(self.out_reader_state)
+
     # ---------- conversion ----------
     def run_conversion(self):
         if not self.bb_path or not self.template_path:
@@ -1861,6 +2018,7 @@ class MainWindow(QMainWindow):
 
         self.thread.started.connect(self.worker.run)
         self.worker.log.connect(self.log.appendPlainText)
+        self.worker.done_model.connect(self.on_done_model)
         self.worker.done.connect(self.on_done)
         self.worker.error.connect(self.on_error)
 
@@ -1871,12 +2029,43 @@ class MainWindow(QMainWindow):
 
         self.thread.start()
 
+    def on_done_model(self, model_obj: object) -> None:
+        if isinstance(model_obj, CartridgeModel):
+            self.out_model = model_obj
+        else:
+            self.out_model = None
+
     def on_done(self, out_path: str):
-        self.log.appendPlainText(f"\nDone.\nWrote: {out_path}")
+        p = Path(out_path).resolve()
+        self.log.appendPlainText(f"\nDone.\nWrote: {p}")
+
+        try:
+            self.log.appendPlainText("\nReading output cartridge (auto)...\n")
+            self.load_output_cartridge(p, out_model=self.out_model)
+            self.log.appendPlainText(f"Output read complete. Raw files: {len(self.out_raw_files)}\n")
+
+            self.view_mode.setCurrentText("Unzipped view (Output raw)")
+            self.render_current_view()
+        except Exception:
+            tb = traceback.format_exc()
+            self.log.appendPlainText("\nERROR while reading output:\n" + tb)
+
         self._set_main_controls_enabled(True)
-        QMessageBox.information(self, "Conversion complete", f"Created:\n{out_path}")
+        QMessageBox.information(self, "Conversion complete", f"Created:\n{p}")
 
     def on_error(self, tb: str):
         self.log.appendPlainText("\nERROR:\n" + tb)
         self._set_main_controls_enabled(True)
         QMessageBox.critical(self, "Conversion failed", "See log for details.")
+
+
+def main() -> None:
+    app = QApplication(sys.argv)
+    w = MainWindow()
+    w.resize(1180, 760)
+    w.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
