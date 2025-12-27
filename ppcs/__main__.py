@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
+from pathlib import Path
 
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
@@ -38,14 +40,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Increase verbosity (-v for info, -vv for debug).",
     )
     parser.add_argument(
-        "input",
-        nargs="?",
-        help="Path to a Blackboard .imscc export.",
-    )
-    parser.add_argument(
-        "output",
-        nargs="?",
-        help="Output path for the Populi-compatible cartridge.",
+        "input_path",
+        help="Path to a Blackboard .imscc export file or extracted folder.",
     )
     return parser
 
@@ -59,10 +55,34 @@ def main(argv: list[str] | None = None) -> int:
     logger = logging.getLogger("ppcs")
     logger.info("Starting PPCs converter")
 
-    if not args.input or not args.output:
-        logger.warning("Input and output paths are required to run a conversion.")
-        parser.print_help(sys.stderr)
+    input_path = Path(args.input_path)
+    if not input_path.exists():
+        logger.error("Input path does not exist: %s", input_path)
+        print(f"error: input path does not exist: {input_path}", file=sys.stderr)
         return 2
+
+    if input_path.is_file() and input_path.suffix.lower() != ".imscc":
+        logger.error("Input file must be a .imscc export: %s", input_path)
+        print(f"error: input file must be a .imscc export: {input_path}", file=sys.stderr)
+        return 2
+
+    if not input_path.is_file() and not input_path.is_dir():
+        logger.error("Input path must be a file or directory: %s", input_path)
+        print(
+            f"error: input path must be a file or directory: {input_path}",
+            file=sys.stderr,
+        )
+        return 2
+
+    input_type = "imscc_file" if input_path.is_file() else "extracted_folder"
+    summary = {
+        "input": {
+            "path": str(input_path),
+            "absolute_path": str(input_path.resolve()),
+            "type": input_type,
+        }
+    }
+    print(json.dumps(summary, indent=2))
 
     logger.error("Conversion logic not implemented yet.")
     return 1
