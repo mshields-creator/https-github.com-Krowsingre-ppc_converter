@@ -4,7 +4,7 @@ from ppcs.__main__ import main
 
 
 def test_cli_nonexistent_path_exits_cleanly(capsys) -> None:
-    exit_code = main(["/path/does/not/exist.imscc"])
+    exit_code = main(["/path/does/not/exist.imscc", "/tmp/output"])
 
     captured = capsys.readouterr()
 
