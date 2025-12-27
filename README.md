@@ -1,138 +1,79 @@
-# ppcs-converter
-# Portable Populi Cartridge Converter (PPCs)
+The Portable Populi Cartridge Converter is a utility designed to convert Blackboard course export cartridges into Populi-compatible import cartridges.
 
-The **Portable Populi Cartridge Converter (PPCs)** is a utility designed to convert **Blackboard course export cartridges** into **Populi-compatible import cartridges**.
+Rather than attempting a direct one-to-one translation, PPC restructures Blackboard-exported content to mirror a predefined Populi cartridge format. This ensures that Populi receives files, metadata, and directory structures in a form it can reliably ingest.
 
-Blackboard exports courses as **`.imscc` files**, which are **ZIP archives with a specific internal structure**. PPCs treats these files as **IMS Common Cartridge packages** by unpacking them, parsing their internal manifests and content, and rebuilding the course into a new cartridge rather than passing the archive through unchanged.
+The goal of this project is portability, repeatability, and structural accuracy.
 
-Rather than attempting a direct one-to-one translation between LMS platforms, PPCs restructures Blackboard-exported content to conform to a **known, predefined Populi cartridge format**. This approach prioritizes structural correctness and import reliability over visual or behavioral parity.
+What This Tool Does
 
-The result is a cartridge that Populi can ingest consistently, with files, metadata, and directory structures placed where Populi expects them to be.
+Reads Blackboard course export cartridges
 
----
+Extracts supported content, files, and metadata
 
-## What This Tool Does
+Normalizes naming, structure, and references
 
-- Accepts Blackboard course export cartridges (`.imscc`)
-- Renames and unpacks `.imscc` files as ZIP archives
-- Parses internal manifests, XML, and referenced content
-- Extracts supported files, content, and metadata
-- Normalizes naming, structure, and references
-- Rebuilds the course to match a predefined Populi import cartridge template
-- Outputs a Populi-compatible import cartridge (`.zip`)
+Repackages content to match a predefined Populi import cartridge template
 
----
+Outputs a Populi-ready cartridge suitable for upload
 
-## What This Tool Does Not Do
+What This Tool Does Not Do
 
-- It does not perform a direct archive-level or byte-for-byte conversion
-- It does not preserve Blackboard-specific layouts, workflows, or UI behavior
-- It does not replicate Blackboard navigation or course flow
-- It does not modify content after it has been imported into Populi
-- It is not a general-purpose LMS migration tool
+It does not attempt to perfectly preserve Blackboard-specific behaviors or layouts
 
-This tool is intentionally scoped around **Populi’s known import expectations**, not full feature parity between platforms.
+It does not replicate Blackboard UI or course flow
 
----
+It does not modify or manage content inside Populi after import
 
-## Why This Exists
+It is not a general LMS migration tool
 
-Blackboard and Populi are built on fundamentally different assumptions about course structure, file placement, and content references. Populi does not support direct Blackboard imports.
+This tool is specifically designed around known Populi import expectations.
 
-PPCs bridges this gap by treating **Populi’s import cartridge format as the authoritative target** and reshaping Blackboard exports at the **content and structure level** to match it as closely and predictably as possible.
+Why This Exists
 
-This avoids brittle heuristics and reduces import failures caused by unexpected or incompatible structures.
+Blackboard and Populi use fundamentally different assumptions about course structure and content organization. Direct imports are not supported.
 
----
+PPC bridges that gap by treating Populi import cartridges as a known target format and reshaping Blackboard exports to match that format as closely as possible.
 
-## Input and Output
+Input and Output
 
-### Input
+Input
 
-- Blackboard course export cartridge (`.imscc`)
+Blackboard course export cartridge (.zip)
 
-### Output
+Output
 
-- Populi-compatible import cartridge (`.zip`)
+Populi-compatible import cartridge (.zip)
 
-The output cartridge mirrors a **pre-prepared Populi template**, rather than attempting a raw or inferred translation.
+The output cartridge mirrors a pre-prepared Populi template rather than attempting a raw translation.
 
----
+Design Philosophy
 
-## Design Philosophy
+Deterministic output
 
-- Deterministic, repeatable output
-- Explicit structure over heuristic guessing
-- Template-driven conversion
-- Portable execution, designed to run without system-level dependencies where possible
+Explicit structure over heuristic guessing
 
----
+Template-driven conversion
 
-## Status
+Portable execution without external dependencies where possible
+
+Status
 
 This project is under active development.
 
-Not all Blackboard content types are currently supported. Some elements may require manual review or adjustment after import into Populi.
+Not all Blackboard content types are supported yet, and some elements may require manual review after import.
 
----
+Intended Users
 
-## Intended Users
+Developers
 
-- Developers
-- Instructional technologists
-- Institutions migrating course content from Blackboard to Populi
-- Anyone needing a repeatable, inspectable conversion process
+Instructional technologists
 
----
+Institutions migrating content from Blackboard to Populi
 
-## Running the CLI on Windows
+Anyone needing a repeatable, inspectable conversion process
 
-PPCs is designed to be portable and can be run without installation when executed from its directory. Use **PowerShell** or **Command Prompt**.
-
-### Portable (no installation)
-
-When running PPCs directly from a folder (for example, from a flash drive or extracted archive), invoke the module through Python:
-
-python -m ppcs --help
-python -m ppcs -v input.imscc output.imscc
-
-arduino
-Copy code
-
-Requirements:
-- Python 3.x available on the system PATH
-- The `ppcs` package present in the working directory or Python module path
-
-### Installed via pip
-
-If PPCs has been installed using `pip`, a command-line entry point is registered automatically:
-
-ppcs --help
-ppcs -v input.imscc output.imscc
-
-vbnet
-Copy code
-
-Requirements:
-- Python installed on the system
-- The Python Scripts directory available on PATH (handled automatically by pip in most cases)
-
-### Bundled executable (optional)
-
-If using a packaged executable build (for example, created with PyInstaller), run the executable directly:
-
-ppcs.exe --help
-ppcs.exe -v input.imscc output.imscc
-
-csharp
-Copy code
-
-In this mode, Python is not required to be installed on the system.
-```
----
-
-## Disclaimer
+Disclaimer
 
 Populi and Blackboard are third-party platforms. This project is not affiliated with, endorsed by, or supported by either company.
 
-Always validate imported content inside Populi before publishing courses.
+Use at your own discretion and always validate imported content inside Populi before publishing courses.

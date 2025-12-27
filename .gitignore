@@ -1,0 +1,20 @@
+﻿# Python
+__pycache__/
+*.pyc
+
+# Work/output
+data/work/
+data/logs/
+_in/
+_out/
+*.imscc
+*.zip
+
+# Local artifacts
+*.old
+in_files.txt
+out_files.txt
+missing_in_output.txt
+
+# Course/cartridge samples (do not commit real course content)
+cartridges/

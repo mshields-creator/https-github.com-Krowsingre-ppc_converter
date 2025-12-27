@@ -1,0 +1,288 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import re
+import tempfile
+import shutil
+import xml.etree.ElementTree as ET
+
+from .io_zip import unzip_to_dir
+from .convert_core import (
+    _find_default_org,
+    _bb_section_root,
+    _find_bb_weeks,
+    _item_children,
+    _title_text,
+    _resource_map,
+    _classify_bb_resource,
+    WEEK_LABELED,
+    _is_item,
+)
+
+# A "destination" in the Populi preview tree.
+# week_num: None means Course Overview
+# section: one of Pages, Assignments, Discussions, Files, Overview, Lecture Resources, Summary, Unknown
+@dataclass(frozen=True)
+class PreviewItem:
+    title: str
+    bb_identifierref: str
+    kind: str
+    week_num: int | None
+    section: str
+    source_bucket: str  # ROOT / INTERACTIVE / INDIRECT / other
+
+
+_WEEK_IN_TITLE = re.compile(r"\bweek\s*(\d+)\b", re.IGNORECASE)
+
+
+def _pop_week_numbers(pop_org: ET.Element) -> list[int]:
+    out: list[int] = []
+    for it in pop_org.iter():
+        if not _is_item(it):
+            continue
+        t = _title_text(it)
+        m = WEEK_LABELED.match(t)
+        if m:
+            out.append(int(m.group(1)))
+    return sorted(set(out))
+
+
+def _walk_items(node: ET.Element) -> list[ET.Element]:
+    """Return all descendant <item> elements under node (excluding node itself if it's an item)."""
+    out: list[ET.Element] = []
+
+    def rec(parent: ET.Element) -> None:
+        for c in _item_children(parent):
+            out.append(c)
+            rec(c)
+
+    rec(node)
+    return out
+
+
+def _match_week_from_title(title: str, known_weeks: set[int]) -> int | None:
+    m = _WEEK_IN_TITLE.search(title or "")
+    if not m:
+        return None
+    try:
+        wk = int(m.group(1))
+    except Exception:
+        return None
+    return wk if wk in known_weeks else None
+
+
+def build_preview(
+    *,
+    bb_imscc: Path,
+    pop_template_imscc: Path,
+    logger=print,
+) -> tuple[list[int], list[PreviewItem]]:
+    """
+    Returns:
+      - pop_week_numbers: from the template, for the Move-to dropdown
+      - items: a flat list of PreviewItem entries, bucketed with "messy but honest" coverage
+    """
+    work_dir = Path(tempfile.mkdtemp(prefix="bb2pop_preview_"))
+    bb_dir = work_dir / "bb"
+    pop_dir = work_dir / "pop"
+
+    try:
+        unzip_to_dir(bb_imscc, bb_dir)
+        unzip_to_dir(pop_template_imscc, pop_dir)
+
+        bb_manifest = bb_dir / "imsmanifest.xml"
+        pop_manifest = pop_dir / "imsmanifest.xml"
+
+        if not bb_manifest.is_file():
+            raise FileNotFoundError("BB cartridge missing imsmanifest.xml")
+        if not pop_manifest.is_file():
+            raise FileNotFoundError("Pop template missing imsmanifest.xml")
+
+        bb_tree = ET.parse(bb_manifest)
+        bb_root = bb_tree.getroot()
+        bb_org = _find_default_org(bb_root)
+        bb_res_by_id = _resource_map(bb_root)
+
+        pop_tree = ET.parse(pop_manifest)
+        pop_root = pop_tree.getroot()
+        pop_org = _find_default_org(pop_root)
+
+        pop_weeks = _pop_week_numbers(pop_org)
+
+        bb_root_item = _bb_section_root(bb_org, "ROOT")
+        bb_interactive_item = _bb_section_root(bb_org, "INTERACTIVE")
+        bb_indirect_item = _bb_section_root(bb_org, "INDIRECT")
+
+        if bb_root_item is None:
+            raise ValueError("Could not find BB ROOT section in organization")
+
+        items: list[PreviewItem] = []
+        seen: set[str] = set()  # de-dupe by bb_identifierref
+        known_bb_weeks = set(_find_bb_weeks(bb_root_item).keys())
+
+        def add_item(*, title: str, idref: str, kind: str, week_num: int | None, section: str, bucket: str) -> None:
+            if not idref or idref not in bb_res_by_id:
+                return
+            if idref in seen:
+                return
+            seen.add(idref)
+            items.append(PreviewItem(
+                title=title,
+                bb_identifierref=idref,
+                kind=kind,
+                week_num=week_num,
+                section=section,
+                source_bucket=bucket,
+            ))
+
+        # -------------------------
+        # 1) Course Overview: from "Start Here: Course Overview"
+        # -------------------------
+        start_here = None
+        for it in _item_children(bb_root_item):
+            if _title_text(it).strip().lower() == "start here: course overview":
+                start_here = it
+                break
+
+        if start_here is not None:
+            for child in _walk_items(start_here):
+                title = _title_text(child)
+                idref = (child.attrib.get("identifierref") or "").strip()
+                if not idref or idref not in bb_res_by_id:
+                    continue
+                kind = _classify_bb_resource(bb_res_by_id[idref])
+                if kind == "discussion":
+                    section = "Discussions"
+                elif kind == "assessment":
+                    section = "Assignments"
+                elif kind == "file":
+                    section = "Files"
+                else:
+                    section = "Pages"
+
+                add_item(
+                    title=title,
+                    idref=idref,
+                    kind=kind,
+                    week_num=None,
+                    section=section,
+                    bucket="ROOT",
+                )
+        else:
+            logger("Warning: BB 'Start Here: Course Overview' not found")
+
+        # -------------------------
+        # 2) Weeks found under ROOT (keep your existing week mapping)
+        # -------------------------
+        bb_weeks = _find_bb_weeks(bb_root_item)
+
+        for wk_num, bb_week_item in sorted(bb_weeks.items()):
+            for bb_child in _item_children(bb_week_item):
+                title = _title_text(bb_child)
+                idref = (bb_child.attrib.get("identifierref") or "").strip()
+                if not idref or idref not in bb_res_by_id:
+                    continue
+
+                kind = _classify_bb_resource(bb_res_by_id[idref])
+                tl = title.lower()
+
+                if "overview" in tl:
+                    section = "Overview"
+                elif "summary" in tl:
+                    section = "Summary"
+                else:
+                    if kind == "assessment":
+                        section = "Assignments"
+                    elif kind == "file":
+                        section = "Lecture Resources"
+                    else:
+                        section = "Lecture Resources"
+
+                add_item(
+                    title=title,
+                    idref=idref,
+                    kind=kind,
+                    week_num=wk_num,
+                    section=section,
+                    bucket="ROOT",
+                )
+
+        # -------------------------
+        # 3) INTERACTIVE: recursively include everything, match week from title if possible
+        # -------------------------
+        if bb_interactive_item is not None:
+            for node in _walk_items(bb_interactive_item):
+                title = _title_text(node)
+                idref = (node.attrib.get("identifierref") or "").strip()
+                if not idref or idref not in bb_res_by_id:
+                    continue
+
+                kind = _classify_bb_resource(bb_res_by_id[idref])
+                wk = _match_week_from_title(title, known_bb_weeks)
+
+                # Heuristic: discussions go to Discussions; everything else is Unknown (still movable)
+                if kind == "discussion":
+                    section = "Discussions" if wk is not None else "Unknown"
+                else:
+                    section = "Unknown"
+
+                add_item(
+                    title=title,
+                    idref=idref,
+                    kind=kind,
+                    week_num=wk,
+                    section=section,
+                    bucket="INTERACTIVE",
+                )
+
+        # -------------------------
+        # 4) INDIRECT: include everything as Unknown (Populi often shows these as odd links)
+        # -------------------------
+        if bb_indirect_item is not None:
+            for node in _walk_items(bb_indirect_item):
+                title = _title_text(node)
+                idref = (node.attrib.get("identifierref") or "").strip()
+                if not idref or idref not in bb_res_by_id:
+                    continue
+
+                kind = _classify_bb_resource(bb_res_by_id[idref])
+                wk = _match_week_from_title(title, known_bb_weeks)
+
+                add_item(
+                    title=title,
+                    idref=idref,
+                    kind=kind,
+                    week_num=wk,
+                    section="Unknown",
+                    bucket="INDIRECT",
+                )
+
+        # -------------------------
+        # 5) ROOT leftovers (optional): anything else under ROOT not in weeks/start_here
+        # -------------------------
+        # This catches weird top-level items BB sometimes dumps under ROOT.
+        for node in _walk_items(bb_root_item):
+            title = _title_text(node)
+            idref = (node.attrib.get("identifierref") or "").strip()
+            if not idref or idref not in bb_res_by_id:
+                continue
+            if idref in seen:
+                continue
+
+            kind = _classify_bb_resource(bb_res_by_id[idref])
+            wk = _match_week_from_title(title, known_bb_weeks)
+
+            add_item(
+                title=title,
+                idref=idref,
+                kind=kind,
+                week_num=wk,
+                section="Unknown",
+                bucket="ROOT",
+            )
+
+        return pop_weeks, items
+
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
