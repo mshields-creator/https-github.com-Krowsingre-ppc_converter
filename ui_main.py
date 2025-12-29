@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QPlainTextEdit,
@@ -98,13 +99,34 @@ class PreferencesDialog(QDialog):
             self.theme_combo.setCurrentText("Light")
         else:
             self.theme_combo.setCurrentText("System")
-        layout.addRow("Theme:", self.theme_combo)
-
-        # Locked template + output dir
+        layout.addRow("Theme:", self.theme_combo)        # Locked template + output dir (with Browse/Clear)
         self.template_edit = QLineEdit(self._initial_prefs.locked_template_path)
+        self.template_edit.setReadOnly(True)
+        tmpl_row = QWidget()
+        tmpl_row_l = QHBoxLayout(tmpl_row)
+        tmpl_row_l.setContentsMargins(0, 0, 0, 0)
+        self.template_browse_btn = QPushButton("Browse...")
+        self.template_browse_btn.clicked.connect(self._browse_locked_template)
+        self.template_clear_btn = QPushButton("Clear")
+        self.template_clear_btn.clicked.connect(self._clear_locked_template)
+        tmpl_row_l.addWidget(self.template_edit, 1)
+        tmpl_row_l.addWidget(self.template_browse_btn)
+        tmpl_row_l.addWidget(self.template_clear_btn)
+        layout.addRow("Locked Populi template (optional):", tmpl_row)
+
         self.output_dir_edit = QLineEdit(self._initial_prefs.locked_output_dir)
-        layout.addRow("Locked Populi template (optional):", self.template_edit)
-        layout.addRow("Locked output folder (optional):", self.output_dir_edit)
+        self.output_dir_edit.setReadOnly(True)
+        out_row = QWidget()
+        out_row_l = QHBoxLayout(out_row)
+        out_row_l.setContentsMargins(0, 0, 0, 0)
+        self.output_dir_browse_btn = QPushButton("Browse...")
+        self.output_dir_browse_btn.clicked.connect(self._browse_locked_output_folder)
+        self.output_dir_clear_btn = QPushButton("Clear")
+        self.output_dir_clear_btn.clicked.connect(self._clear_locked_output_folder)
+        out_row_l.addWidget(self.output_dir_edit, 1)
+        out_row_l.addWidget(self.output_dir_browse_btn)
+        out_row_l.addWidget(self.output_dir_clear_btn)
+        layout.addRow("Locked output folder (optional):", out_row)
 
         # Auto subfolder per conversion
         self.subfolder_cb = QCheckBox("Automatically create a subfolder for each conversion")
@@ -157,6 +179,54 @@ class PreferencesDialog(QDialog):
         self.button_box.accepted.connect(self._on_ok_clicked)
         self.button_box.rejected.connect(self.reject)
         self.apply_btn.clicked.connect(self._on_apply_clicked)
+
+    def _browse_locked_template(self) -> None:
+        start_dir = ""
+        try:
+            cur = (self.template_edit.text() or "").strip()
+            if cur:
+                start_dir = str(Path(cur).parent)
+        except Exception:
+            start_dir = ""
+
+        p, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Populi Cartridge Template (.imscc)",
+            start_dir,
+            "Cartridge (*.imscc)",
+        )
+        if p:
+            self.template_edit.setText(p)
+            self._mark_dirty()
+
+    def _browse_locked_output_folder(self) -> None:
+        start_dir = ""
+        try:
+            cur = (self.output_dir_edit.text() or "").strip()
+            if cur:
+                start_dir = cur
+        except Exception:
+            start_dir = ""
+
+        p = QFileDialog.getExistingDirectory(
+            self,
+            "Select Default Output Folder",
+            start_dir,
+        )
+        if p:
+            self.output_dir_edit.setText(p)
+            self._mark_dirty()
+
+    def _clear_locked_template(self) -> None:
+        if self.template_edit.text().strip():
+            self.template_edit.clear()
+            self._mark_dirty()
+
+    def _clear_locked_output_folder(self) -> None:
+        if self.output_dir_edit.text().strip():
+            self.output_dir_edit.clear()
+            self._mark_dirty()
+
 
     def _mark_dirty(self) -> None:
         if self.apply_btn is not None:
@@ -775,12 +845,26 @@ class MainWindow(QMainWindow):
     def _build_menubar(self) -> None:
         menubar = self.menuBar()
 
+        # -------- File --------
         file_menu = menubar.addMenu("File")
+
+        act_prefs = QAction("Preferences...", self)
+        act_prefs.triggered.connect(self.open_preferences)
+        file_menu.addAction(act_prefs)
+
+        # Recent submenu (input files)
+        self.recent_menu = file_menu.addMenu("Recent")
+        self._refresh_recent_menu()
+
+        file_menu.addSeparator()
+
         act_exit = QAction("Exit", self)
         act_exit.triggered.connect(self.close)
         file_menu.addAction(act_exit)
 
+        # -------- Tools --------
         tools_menu = menubar.addMenu("Tools")
+
         act_video_scan = QAction("Scan Video Links", self)
         act_video_scan.triggered.connect(self.scan_video_links)
         tools_menu.addAction(act_video_scan)
@@ -793,12 +877,15 @@ class MainWindow(QMainWindow):
         act_reset.triggered.connect(self.reset_app)
         tools_menu.addAction(act_reset)
 
-        prefs_menu = menubar.addMenu("Preferences")
-        act_prefs = QAction("Open Preferences...", self)
-        act_prefs.triggered.connect(self.open_preferences)
-        prefs_menu.addAction(act_prefs)
-
+        # -------- Help --------
         help_menu = menubar.addMenu("Help")
+
+        act_license = QAction("License", self)
+        act_license.triggered.connect(self.show_license)
+        help_menu.addAction(act_license)
+
+        help_menu.addSeparator()
+
         act_version = QAction("Version", self)
         act_version.triggered.connect(self.show_version)
         help_menu.addAction(act_version)
@@ -854,6 +941,136 @@ class MainWindow(QMainWindow):
             "Tip: Lock a template and output folder in Preferences for faster conversions."
         )
         QMessageBox.information(self, "About PPCs Converter", text)
+
+    # ---------- Recent inputs + License ----------
+    def _recent_settings_key(self) -> str:
+        return "recent/input_files"
+
+    def _load_recent_inputs(self) -> list[str]:
+        s = QSettings(APP_ORG, APP_NAME)
+        raw = s.value(self._recent_settings_key(), "")
+        if isinstance(raw, list):
+            items = [str(x) for x in raw if str(x).strip()]
+        else:
+            txt = str(raw or "").strip()
+            items = [p for p in txt.split("|") if p.strip()] if txt else []
+        # De-dupe preserving order
+        seen: set[str] = set()
+        out: list[str] = []
+        for p in items:
+            if p in seen:
+                continue
+            seen.add(p)
+            out.append(p)
+        return out
+
+    def _save_recent_inputs(self) -> None:
+        s = QSettings(APP_ORG, APP_NAME)
+        # Store as a simple string for maximum compatibility across platforms.
+        s.setValue(self._recent_settings_key(), "|".join(self._recent_inputs))
+
+    def _add_recent_input(self, p: Path) -> None:
+        try:
+            p = p.resolve()
+        except Exception:
+            p = Path(str(p))
+
+        sp = str(p)
+        if not sp.strip():
+            return
+
+        # Move to front
+        self._recent_inputs = [x for x in self._recent_inputs if x != sp]
+        self._recent_inputs.insert(0, sp)
+
+        # Cap length
+        self._recent_inputs = self._recent_inputs[:15]
+        self._save_recent_inputs()
+
+        self._refresh_recent_menu()
+
+    def _clear_recent_inputs(self) -> None:
+        self._recent_inputs = []
+        self._save_recent_inputs()
+        self._refresh_recent_menu()
+
+    def _open_recent_input(self, path_str: str) -> None:
+        p = Path(path_str)
+        if not p.exists():
+            QMessageBox.warning(self, "Not found", f"Recent file not found:\n{p}")
+            # Keep it, but allow user to clear from menu
+            return
+        self.bb_path = p
+        self.bb_edit.setText(str(p))
+
+    def _refresh_recent_menu(self) -> None:
+        menu = getattr(self, "recent_menu", None)
+        if menu is None:
+            return
+
+        menu.clear()
+
+        if not getattr(self, "_recent_inputs", None):
+            act_none = QAction("(No recent files)", self)
+            act_none.setEnabled(False)
+            menu.addAction(act_none)
+        else:
+            for path_str in self._recent_inputs:
+                label = path_str
+                try:
+                    label = Path(path_str).name
+                except Exception:
+                    pass
+                act = QAction(label, self)
+                act.setToolTip(path_str)
+                act.triggered.connect(lambda checked=False, ps=path_str: self._open_recent_input(ps))
+                menu.addAction(act)
+
+            menu.addSeparator()
+            act_clear = QAction("Clear Recent", self)
+            act_clear.triggered.connect(self._clear_recent_inputs)
+            menu.addAction(act_clear)
+
+    def show_license(self) -> None:
+        # Try to display a local LICENSE file if bundled, otherwise direct to GitHub.
+        candidates = [
+            APP_BASE / "LICENSE",
+            APP_BASE / "LICENSE.txt",
+            APP_BASE / "LICENSE.md",
+            APP_BASE / "COPYING",
+            APP_BASE / "COPYING.txt",
+        ]
+        license_text = ""
+        for c in candidates:
+            try:
+                if c.exists() and c.is_file():
+                    license_text = c.read_text(encoding="utf-8", errors="replace")
+                    break
+            except Exception:
+                pass
+
+        if not license_text.strip():
+            license_text = (
+                "License information was not found in the local app folder.\\n\\n"
+                "Check the project repository for the LICENSE file:\\n"
+                f"{GITHUB_URL}"
+            )
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("License")
+        dlg.resize(760, 560)
+
+        v = QVBoxLayout(dlg)
+        view = QTextBrowser()
+        view.setPlainText(license_text)
+        v.addWidget(view, 1)
+
+        btns = QDialogButtonBox(QDialogButtonBox.Close)
+        btns.rejected.connect(dlg.reject)
+        btns.accepted.connect(dlg.accept)
+        v.addWidget(btns)
+
+        dlg.exec()
 
     # ---------- output naming helpers ----------
     def _suggested_output_name(self, input_path: Path) -> str:
@@ -1142,6 +1359,8 @@ class MainWindow(QMainWindow):
 
         self.prefs: Preferences = load_preferences()
         apply_theme(QApplication.instance(), self.prefs.theme_mode)
+
+        self._recent_inputs: list[str] = self._load_recent_inputs()
 
         self._build_menubar()
 
@@ -2391,6 +2610,11 @@ class MainWindow(QMainWindow):
 
     def on_done(self, out_path: str):
         p = Path(out_path).resolve()
+        try:
+            if self.bb_path is not None:
+                self._add_recent_input(self.bb_path)
+        except Exception:
+            pass
         self.log.appendPlainText(f"\nDone.\nWrote: {p}")
 
         try:
