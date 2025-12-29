@@ -1217,18 +1217,6 @@ class MainWindow(QMainWindow):
         if self.template_path:
             self.template_edit.setText(str(self.template_path))
 
-        out_row = QHBoxLayout()
-        layout.addLayout(out_row)
-
-        self.out_edit = QLineEdit()
-        self.out_edit.setPlaceholderText("Output .imscc path (optional)")
-        btn_out = QPushButton("Choose Output")
-        btn_out.clicked.connect(self.choose_out)
-
-        out_row.addWidget(QLabel("Output:"))
-        out_row.addWidget(self.out_edit, 1)
-        out_row.addWidget(btn_out)
-
         read_row = QHBoxLayout()
         layout.addLayout(read_row)
 
@@ -1492,46 +1480,6 @@ class MainWindow(QMainWindow):
         if p:
             self.template_path = Path(p)
             self.template_edit.setText(p)
-
-    def choose_out(self):
-        if self.bb_path:
-            default_name = self._suggested_output_name(self.bb_path)
-        else:
-            default_name = "converted.imscc"
-
-        start_dir = None
-        try:
-            if self.prefs.locked_output_dir:
-                d = Path(self.prefs.locked_output_dir)
-                if d.exists() and d.is_dir():
-                    start_dir = d
-        except Exception:
-            start_dir = None
-
-        if start_dir is None:
-            start_dir = self.last_output_dir if self.last_output_dir.exists() else EXPORTS_DIR
-
-        base_dir = start_dir
-        if self.bb_path and self.prefs.auto_subfolder_per_conversion:
-            base_dir = base_dir / self.bb_path.stem
-            try:
-                base_dir.mkdir(parents=True, exist_ok=True)
-            except Exception:
-                base_dir = start_dir
-
-        p, _ = QFileDialog.getSaveFileName(
-            self,
-            "Save output cartridge",
-            str(Path(base_dir) / default_name),
-            "Cartridge (*.imscc)",
-        )
-        if p:
-            self.out_edit.setText(p)
-            try:
-                self.last_output_dir = Path(p).resolve().parent
-            except Exception:
-                pass
-
     def _output_picker_start_dir(self) -> Path:
         if self.out_path_last and self.out_path_last.exists():
             return self.out_path_last.parent
@@ -1616,7 +1564,6 @@ class MainWindow(QMainWindow):
 
         self.bb_edit.clear()
         self.template_edit.clear()
-        self.out_edit.clear()
 
         self.pop_week_numbers = []
         self.preview_items = []
@@ -2360,30 +2307,49 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Missing files", "Select Blackboard (.imscc) and Populi Template (.imscc).")
             return
 
-        out_text = self.out_edit.text().strip()
-        if out_text:
-            out_path = Path(out_text)
-        else:
-            base_dir = None
+        locked_dir = (self.prefs.locked_output_dir or "").strip()
+        out_path: Path | None = None
+
+        if locked_dir:
             try:
-                if self.prefs.locked_output_dir:
-                    d = Path(self.prefs.locked_output_dir)
-                    if d.exists() and d.is_dir():
-                        base_dir = d
+                d = Path(locked_dir)
+                if d.exists() and d.is_dir():
+                    base_dir = d
+                    if self.prefs.auto_subfolder_per_conversion:
+                        base_dir = base_dir / self.bb_path.stem
+                    base_dir.mkdir(parents=True, exist_ok=True)
+                    out_path = base_dir / self._suggested_output_name(self.bb_path)
+                    self.last_output_dir = base_dir
             except Exception:
-                base_dir = None
+                out_path = None
 
-            if base_dir is None:
-                base_dir = self.last_output_dir if self.last_output_dir.exists() else EXPORTS_DIR
-
+        if out_path is None:
+            start_dir = self.last_output_dir if self.last_output_dir.exists() else EXPORTS_DIR
             if self.prefs.auto_subfolder_per_conversion:
-                base_dir = base_dir / self.bb_path.stem
-            base_dir.mkdir(parents=True, exist_ok=True)
+                try:
+                    start_dir = start_dir / self.bb_path.stem
+                    start_dir.mkdir(parents=True, exist_ok=True)
+                except Exception:
+                    start_dir = self.last_output_dir if self.last_output_dir.exists() else EXPORTS_DIR
 
-            out_name = self._suggested_output_name(self.bb_path)
-            out_path = base_dir / out_name
+            default_name = self._suggested_output_name(self.bb_path)
+            p, _ = QFileDialog.getSaveFileName(
+                self,
+                "Save output cartridge",
+                str(Path(start_dir) / default_name),
+                "Cartridge (*.imscc)",
+            )
+            if not p:
+                return
 
-            self.out_edit.setText(str(out_path))
+            out_path = Path(p)
+            if out_path.suffix.lower() != ".imscc":
+                out_path = out_path.with_suffix(".imscc")
+
+            try:
+                self.last_output_dir = out_path.resolve().parent
+            except Exception:
+                pass
 
         self._set_main_controls_enabled(False)
         self.log.appendPlainText("Starting conversion...\n")
