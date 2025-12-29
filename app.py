@@ -113,11 +113,11 @@ def main() -> int:
 
             self._flavor_lines = [
                 "Waking up the hamsters.",
-                "Adding a happy little tree.",
                 "Starting slowly. On purpose.",
                 "Making sure the lights are on.",
                 "Assembling good-ish intentions.",
                 "Ensuring everything looks ready.",
+                "Painting a happy little file-tree.",
                 "Establishing a sense of confidence.",
                 "Checking pockets for spare updates.",
                 "Turning bugs into happy little features…",
@@ -127,7 +127,7 @@ def main() -> int:
                 "Putting everything where it belongs. Probably.",
                 "Stretching before doing something complicated.",
                 "Loading, with no erros, only happy little accidents…",
-                "Just tucking a cozy, little cabin in right about there…",
+                "Just tucking in a cozy, little cabin... right about, there",
                 "Prepping the UI with a smooth, even coat of our Liquid Clear…",
                 "Initializing things that really should have been ready already.",
             ]
