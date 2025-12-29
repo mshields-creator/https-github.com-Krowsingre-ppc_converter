@@ -10,6 +10,7 @@ import runpy
 import shutil
 import sys
 import traceback
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from xml.dom import minidom
@@ -284,6 +285,235 @@ class MainWindow(QMainWindow):
         except Exception:
             return raw
 
+    def relocate_selected_output_file(self) -> None:
+        """
+        Move a selected file inside the *output* unzipped folder, update manifest hrefs,
+        rewrite basic references in text-like files, then re-zip to the output .imscc.
+        """
+        mode = self.view_mode.currentText().strip()
+        if mode != "Unzipped view (Output raw)":
+            QMessageBox.information(self, "Not available", "Switch to 'Unzipped view (Output raw)' to relocate output files.")
+            return
+
+        if self.out_reader_state is None or self.out_path_last is None:
+            QMessageBox.warning(self, "No output loaded", "Load an output cartridge first.")
+            return
+
+        items = self.raw_list.selectedItems()
+        if not items:
+            QMessageBox.information(self, "No selection", "Select a file in the Output raw list first.")
+            return
+
+        path_str = items[0].data(Qt.UserRole)
+        if not isinstance(path_str, str):
+            QMessageBox.warning(self, "Invalid selection", "Could not resolve the selected file path.")
+            return
+
+        src_abs = Path(path_str)
+        if not src_abs.exists() or not src_abs.is_file():
+            QMessageBox.warning(self, "Missing file", f"Selected file not found:\n{src_abs}")
+            return
+
+        out_root = self.out_reader_state.bb_root
+        try:
+            old_rel = src_abs.relative_to(out_root).as_posix()
+        except Exception:
+            QMessageBox.warning(self, "Invalid selection", "Selected file is not inside the unzipped output root.")
+            return
+
+        # Pick a destination folder inside the unzipped output root
+        dest_dir = QFileDialog.getExistingDirectory(
+            self,
+            "Choose destination folder (inside output)",
+            str(src_abs.parent),
+        )
+        if not dest_dir:
+            return
+
+        dest_dir_abs = Path(dest_dir)
+        try:
+            dest_dir_rel = dest_dir_abs.relative_to(out_root).as_posix()
+        except Exception:
+            QMessageBox.warning(
+                self,
+                "Invalid destination",
+                "Destination must be inside the unzipped output folder.\n\n"
+                f"Output root:\n{out_root}\n\n"
+                f"Chosen destination:\n{dest_dir_abs}"
+            )
+            return
+
+        new_abs = dest_dir_abs / src_abs.name
+        new_rel = (Path(dest_dir_rel) / src_abs.name).as_posix()
+
+        if new_rel == old_rel:
+            QMessageBox.information(self, "No change", "That file is already in the selected folder.")
+            return
+
+        # Perform move
+        try:
+            new_abs.parent.mkdir(parents=True, exist_ok=True)
+            if new_abs.exists():
+                resp = QMessageBox.question(
+                    self,
+                    "Overwrite?",
+                    f"A file already exists at the destination:\n{new_abs}\n\nOverwrite it?"
+                )
+                if resp != QMessageBox.StandardButton.Yes:
+                    return
+                try:
+                    new_abs.unlink()
+                except Exception:
+                    pass
+            shutil.move(str(src_abs), str(new_abs))
+        except Exception:
+            tb = traceback.format_exc()
+            self.log.appendPlainText("\nERROR during relocate move:\n" + tb)
+            QMessageBox.critical(self, "Relocate failed", "Could not move the file. See log for details.")
+            return
+
+        self.log.appendPlainText(f"\nRelocated output file:\n  from: {old_rel}\n  to:   {new_rel}\n")
+
+        # Update manifest
+        try:
+            self._update_output_manifest_paths(out_root, old_rel, new_rel)
+        except Exception:
+            tb = traceback.format_exc()
+            self.log.appendPlainText("\nERROR updating imsmanifest.xml:\n" + tb)
+
+        # Rewrite references in text-like files (best effort)
+        try:
+            self._rewrite_output_references(out_root, old_rel, new_rel)
+        except Exception:
+            tb = traceback.format_exc()
+            self.log.appendPlainText("\nERROR rewriting references:\n" + tb)
+
+        # Re-zip the unzipped output folder back into the output .imscc
+        try:
+            self._rezip_folder_to_imscc(out_root, self.out_path_last)
+        except Exception:
+            tb = traceback.format_exc()
+            self.log.appendPlainText("\nERROR rezipping output:\n" + tb)
+            QMessageBox.critical(self, "Rezip failed", "The file move happened, but re-zip failed. See log for details.")
+            return
+
+        # Reload output so UI reflects the changes
+        try:
+            self.load_output_cartridge(self.out_path_last, out_model=self.out_model)
+            self.view_mode.setCurrentText("Unzipped view (Output raw)")
+            self.render_current_view()
+        except Exception:
+            tb = traceback.format_exc()
+            self.log.appendPlainText("\nERROR reloading output:\n" + tb)
+
+        QMessageBox.information(
+            self,
+            "Relocate complete",
+            "Relocated file, updated manifest and references (best effort), and rewrote the .imscc.\n\n"
+            f"Old path:\n{old_rel}\n\nNew path:\n{new_rel}"
+        )
+
+    def _update_output_manifest_paths(self, out_root: Path, old_rel: str, new_rel: str) -> None:
+        """
+        Update imsmanifest.xml by replacing any attribute value that exactly equals old_rel with new_rel.
+        """
+        manifest_path = out_root / "imsmanifest.xml"
+        if not manifest_path.exists():
+            self.log.appendPlainText("Warning: imsmanifest.xml not found in output root, cannot update manifest paths.")
+            return
+
+        raw = manifest_path.read_text(encoding="utf-8", errors="replace")
+        try:
+            tree = ET.ElementTree(ET.fromstring(raw))
+        except Exception:
+            # fallback: naive replace
+            if old_rel in raw:
+                manifest_path.write_text(raw.replace(old_rel, new_rel), encoding="utf-8")
+                self.log.appendPlainText("Updated imsmanifest.xml using fallback text replace.")
+            else:
+                self.log.appendPlainText("No matching paths found in imsmanifest.xml.")
+            return
+
+        root = tree.getroot()
+        changed = 0
+
+        for elem in root.iter():
+            for k, v in list(elem.attrib.items()):
+                if v == old_rel:
+                    elem.set(k, new_rel)
+                    changed += 1
+
+        if changed:
+            xml_out = ET.tostring(root, encoding="unicode")
+            manifest_path.write_text(xml_out, encoding="utf-8")
+            self.log.appendPlainText(f"Updated imsmanifest.xml: {changed} href reference(s) changed.")
+        else:
+            self.log.appendPlainText("imsmanifest.xml: no exact href matches found to update.")
+
+    def _rewrite_output_references(self, out_root: Path, old_rel: str, new_rel: str) -> None:
+        """
+        Best-effort rewrite references in text-like files inside out_root.
+        This is a simple string replace of old_rel with new_rel.
+        """
+        exts = {".html", ".htm", ".xhtml", ".xml", ".txt", ".json", ".csv"}
+        changed_files = 0
+        changed_hits = 0
+
+        for p in list_all_files(out_root):
+            if p.name.lower() == "imsmanifest.xml":
+                continue
+            if p.suffix.lower() not in exts:
+                continue
+            try:
+                txt = p.read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                continue
+            if old_rel not in txt:
+                continue
+            new_txt = txt.replace(old_rel, new_rel)
+            if new_txt != txt:
+                try:
+                    p.write_text(new_txt, encoding="utf-8")
+                    changed_files += 1
+                    changed_hits += txt.count(old_rel)
+                except Exception:
+                    pass
+
+        if changed_files:
+            self.log.appendPlainText(f"Rewrote references in {changed_files} file(s), {changed_hits} replacement(s).")
+        else:
+            self.log.appendPlainText("No text references found to rewrite (best effort).")
+
+    def _rezip_folder_to_imscc(self, folder_root: Path, out_imscc_path: Path) -> None:
+        """
+        Overwrite out_imscc_path with a zip of folder_root.
+        """
+        out_imscc_path.parent.mkdir(parents=True, exist_ok=True)
+
+        tmp_path = out_imscc_path.with_suffix(out_imscc_path.suffix + ".tmp")
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except Exception:
+                pass
+
+        with zipfile.ZipFile(str(tmp_path), "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for p in folder_root.rglob("*"):
+                if p.is_dir():
+                    continue
+                rel = p.relative_to(folder_root).as_posix()
+                zf.write(str(p), rel)
+
+        # atomic-ish swap
+        if out_imscc_path.exists():
+            try:
+                out_imscc_path.unlink()
+            except Exception:
+                pass
+        tmp_path.replace(out_imscc_path)
+
+        self.log.appendPlainText(f"Repacked output cartridge:\n{out_imscc_path}")
+
     def _indent_etree(self, elem: ET.Element, level: int = 0) -> None:
         i = "\n" + level * "  "
         if len(elem):
@@ -372,7 +602,7 @@ class MainWindow(QMainWindow):
                 return (
                     "Output view\n\n"
                     "Status: Not available yet\n"
-                    "Action: Run Conversion, or click 'Read Output (.imscc)'\n"
+                    "Action: Run Conversion or Read Output (.imscc)\n"
                 )
 
             if not self.out_reader_state:
@@ -380,7 +610,7 @@ class MainWindow(QMainWindow):
                     "Output view\n\n"
                     f"Output file: {self.out_path_last}\n"
                     "Status: Output not loaded\n"
-                    "Action: Run Conversion (auto-load), or click 'Read Output (.imscc)'\n"
+                    "Action: Read Output (.imscc)\n"
                 )
 
             manifest = (
@@ -440,7 +670,7 @@ class MainWindow(QMainWindow):
                 return (
                     "Unzipped view (Output raw)\n\n"
                     "Status: Not loaded\n"
-                    "Action: Run Conversion, or click 'Read Output (.imscc)'\n"
+                    "Action: Run Conversion or Read Output (.imscc)\n"
                 )
             return (
                 "Unzipped view (Output raw)\n\n"
@@ -987,6 +1217,9 @@ class MainWindow(QMainWindow):
         self.scan_thread: QThread | None = None
         self.scan_worker: ScanWorker | None = None
 
+        # Used to open the output picker in the last output directory
+        self.last_output_dir: Path = EXPORTS_DIR
+
         root = QWidget()
         self.setCentralWidget(root)
         layout = QVBoxLayout(root)
@@ -1082,11 +1315,22 @@ class MainWindow(QMainWindow):
         self.reset_btn = QPushButton("Reset App")
         self.reset_btn.clicked.connect(self.reset_app)
 
+        self.fix_manifest_btn = QPushButton("Fix Output Manifest (Include All Files)")
+        self.fix_manifest_btn.clicked.connect(self.fix_output_manifest)
+        self.fix_manifest_btn.setEnabled(False)
+
+        self.relocate_out_btn = QPushButton("Output: Relocate Selected File...")
+        self.relocate_out_btn.clicked.connect(self.relocate_selected_output_file)
+        self.relocate_out_btn.setEnabled(False)
+
         self.run_btn = QPushButton("Run Conversion")
         self.run_btn.clicked.connect(self.run_conversion)
 
+        # Clean, single layout (no duplicates)
         action_row.addWidget(self.clear_log_btn)
         action_row.addWidget(self.reset_btn)
+        action_row.addWidget(self.relocate_out_btn)
+        action_row.addWidget(self.fix_manifest_btn)
         action_row.addStretch(1)
         action_row.addWidget(self.run_btn)
 
@@ -1255,9 +1499,9 @@ class MainWindow(QMainWindow):
         self.read_bb_btn.setEnabled(enabled)
         self.read_template_btn.setEnabled(enabled)
         self.read_out_btn.setEnabled(enabled)
-
         self.scan_links_btn.setEnabled(enabled)
         self.scan_source.setEnabled(enabled)
+        self.fix_manifest_btn.setEnabled(enabled and self.out_path_last is not None and self.out_path_last.exists())
 
         self._sync_move_controls()
         self.undo_btn.setEnabled(enabled and bool(self.undo_stack))
@@ -1377,9 +1621,65 @@ class MainWindow(QMainWindow):
             self.template_edit.setText(p)
 
     def choose_out(self):
-        p, _ = QFileDialog.getSaveFileName(self, "Save output cartridge", "converted.imscc", "Cartridge (*.imscc)")
+        default_name = "converted.imscc"
+        start_dir = str(self.last_output_dir if self.last_output_dir.exists() else EXPORTS_DIR)
+        p, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save output cartridge",
+            str(Path(start_dir) / default_name),
+            "Cartridge (*.imscc)",
+        )
         if p:
             self.out_edit.setText(p)
+            # Optional improvement: remember where the user chose to save
+            try:
+                self.last_output_dir = Path(p).resolve().parent
+            except Exception:
+                pass
+
+    def _output_picker_start_dir(self) -> Path:
+        if self.out_path_last and self.out_path_last.exists():
+            return self.out_path_last.parent
+        if self.last_output_dir and self.last_output_dir.exists():
+            return self.last_output_dir
+        if EXPORTS_DIR.exists():
+            return EXPORTS_DIR
+        return APP_BASE
+
+    def choose_and_read_output(self) -> None:
+        start_dir = str(self._output_picker_start_dir())
+        p, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select output cartridge to read",
+            start_dir,
+            "Cartridge (*.imscc)",
+        )
+        if not p:
+            return
+
+        imscc = Path(p).resolve()
+        if not imscc.exists():
+            QMessageBox.warning(self, "Not found", f"File not found:\n{imscc}")
+            return
+
+        self.last_output_dir = imscc.parent
+        self.out_path_last = imscc
+
+        try:
+            self.log.appendPlainText("\nReading output cartridge...\n")
+            model = read_cartridge(imscc, logger=lambda s: self.log.appendPlainText(s))
+            self.on_done_model(model)
+            self.load_output_cartridge(imscc, out_model=self.out_model)
+            self.log.appendPlainText(f"Output read complete. Raw files: {len(self.out_raw_files)}\n")
+
+            self.view_mode.setCurrentText("Unzipped view (Output raw)")
+            self.render_current_view()
+
+            self.fix_manifest_btn.setEnabled(True)
+        except Exception:
+            tb = traceback.format_exc()
+            self.log.appendPlainText("\nERROR while reading output:\n" + tb)
+            QMessageBox.critical(self, "Read failed", "See log for details.")
 
     # ---------- log controls ----------
     def clear_log(self):
@@ -1525,10 +1825,16 @@ class MainWindow(QMainWindow):
             self.apply_move_btn.setEnabled(False)
             self.render_raw_view()
             self._set_log_view_info(self._build_info_for_view(mode))
+
+            # enable relocate only when viewing output raw
+            self.relocate_out_btn.setEnabled(mode == "Unzipped view (Output raw)" and self.out_reader_state is not None)
             return
 
         self.raw_list.hide()
         self.tree.show()
+
+        # ensure relocate is off in non-raw views
+        self.relocate_out_btn.setEnabled(False)
 
         if mode == "Blackboard view":
             self.apply_move_btn.setEnabled(False)
@@ -1564,7 +1870,7 @@ class MainWindow(QMainWindow):
 
         if mode == "Unzipped view (Output raw)":
             if not self.out_reader_state:
-                self.raw_list.addItem("No output loaded. Run Conversion first, or click Read Output (.imscc).")
+                self.raw_list.addItem("No output loaded. Run Conversion or Read Output (.imscc).")
                 return
             base = self.out_reader_state.bb_root
             for p in self.out_raw_files:
@@ -1596,6 +1902,9 @@ class MainWindow(QMainWindow):
         p = Path(path_str)
         self._set_current_preview_path(p)
 
+        mode = self.view_mode.currentText().strip()
+        self.relocate_out_btn.setEnabled(mode == "Unzipped view (Output raw)" and self.out_reader_state is not None)
+
         self.log.clear()
 
         if self.right_tabs.currentWidget() is self.preview_host:
@@ -1614,9 +1923,7 @@ class MainWindow(QMainWindow):
         self.tree.setHeaderLabels(["Blackboard view", "identifier", "type"])
 
         if not self.bb_reader_state:
-            self.tree.addTopLevelItem(
-                QTreeWidgetItem(["No blackboard export loaded. Click Read Blackboard first.", "", ""])
-            )
+            self.tree.addTopLevelItem(QTreeWidgetItem(["No blackboard export loaded. Click Read Blackboard first.", "", ""]))
             self.tree.expandToDepth(1)
             return
 
@@ -1647,9 +1954,7 @@ class MainWindow(QMainWindow):
         self.tree.setHeaderLabels(["Output view", "identifier", "type"])
 
         if not self.out_reader_state:
-            self.tree.addTopLevelItem(
-                QTreeWidgetItem(["No output loaded. Run Conversion or click Read Output (.imscc).", "", ""])
-            )
+            self.tree.addTopLevelItem(QTreeWidgetItem(["No output loaded. Run Conversion or Read Output (.imscc).", "", ""]))
             self.tree.expandToDepth(1)
             return
 
@@ -1773,43 +2078,6 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Read failed", "See log for details.")
         finally:
             self._sync_move_controls()
-
-    def choose_and_read_output(self) -> None:
-        # Prefer the folder where the last converted output was saved
-        start_dir: str
-        if self.out_path_last and self.out_path_last.exists():
-            start_dir = str(self.out_path_last.parent)
-        elif EXPORTS_DIR.exists():
-            start_dir = str(EXPORTS_DIR)
-        else:
-            start_dir = str(APP_BASE)
-
-        p, _ = QFileDialog.getOpenFileName(
-            self,
-            "Select output cartridge",
-            start_dir,
-            "Cartridge (*.imscc)",
-        )
-        if not p:
-            return
-
-        out_path = Path(p).resolve()
-        if not out_path.is_file():
-            QMessageBox.warning(self, "Missing file", f"Output file not found:\n{out_path}")
-            return
-
-        self.log.appendPlainText(f"\nReading output cartridge...\n{out_path}\n")
-        try:
-            out_model = read_cartridge(out_path, logger=lambda s: self.log.appendPlainText(s))
-            self.load_output_cartridge(out_path, out_model=out_model)
-            self.log.appendPlainText(f"Output read complete. Raw files: {len(self.out_raw_files)}\n")
-
-            self.view_mode.setCurrentText("Unzipped view (Output raw)")
-            self.render_current_view()
-        except Exception:
-            tb = traceback.format_exc()
-            self.log.appendPlainText("\nERROR while reading output:\n" + tb)
-            QMessageBox.critical(self, "Read failed", "See log for details.")
 
     def populate_move_combo(self):
         self.move_combo.blockSignals(True)
@@ -2031,6 +2299,159 @@ class MainWindow(QMainWindow):
         self.out_raw_files = list_all_files(self.out_reader_state.bb_root)
         self.out_tree = parse_manifest_tree(self.out_reader_state)
 
+        self.fix_manifest_btn.setEnabled(self.out_path_last is not None and self.out_path_last.exists())
+
+    # ---------- manifest fix ----------
+    def _manifest_should_skip(self, href: str) -> bool:
+        h = href.replace("\\", "/").lstrip("/")
+        if not h or h.endswith("/"):
+            return True
+        name = h.split("/")[-1].lower()
+        if name in {"imsmanifest.xml", ".ds_store", "thumbs.db"}:
+            return True
+        if name.endswith(".tmp"):
+            return True
+        return False
+
+    def _ensure_manifest_includes_all_files(self, imscc_path: Path) -> tuple[int, int]:
+        """
+        Returns: (added_count, total_files_seen)
+        """
+        imscc_path = imscc_path.resolve()
+        if not imscc_path.exists():
+            raise FileNotFoundError(str(imscc_path))
+
+        work = WORK_DIR / "manifest_fix"
+        work.mkdir(parents=True, exist_ok=True)
+
+        extract_dir = work / f"extract_{imscc_path.stem}"
+        if extract_dir.exists():
+            shutil.rmtree(extract_dir, ignore_errors=True)
+        extract_dir.mkdir(parents=True, exist_ok=True)
+
+        with zipfile.ZipFile(str(imscc_path), "r") as zf:
+            zf.extractall(str(extract_dir))
+
+        manifest_path = extract_dir / "imsmanifest.xml"
+        if not manifest_path.exists():
+            raise FileNotFoundError(f"imsmanifest.xml not found in: {imscc_path}")
+
+        raw = manifest_path.read_text(encoding="utf-8", errors="replace")
+        tree = ET.ElementTree(ET.fromstring(raw))
+        root = tree.getroot()
+
+        # Determine namespace, if any
+        def _ns_of(tag: str) -> str:
+            if tag.startswith("{") and "}" in tag:
+                return tag.split("}", 1)[0][1:]
+            return ""
+
+        ns_uri = _ns_of(root.tag)
+
+        def _q(name: str) -> str:
+            return f"{{{ns_uri}}}{name}" if ns_uri else name
+
+        resources = root.find(".//" + _q("resources"))
+        if resources is None:
+            resources = ET.SubElement(root, _q("resources"))
+
+        existing_hrefs: set[str] = set()
+        for file_el in resources.findall(".//" + _q("file")):
+            href = (file_el.get("href") or "").replace("\\", "/")
+            if href:
+                existing_hrefs.add(href)
+
+        # Collect all files on disk (relative to extract_dir)
+        all_files: list[str] = []
+        for p in extract_dir.rglob("*"):
+            if p.is_dir():
+                continue
+            rel = p.relative_to(extract_dir).as_posix()
+            if self._manifest_should_skip(rel):
+                continue
+            all_files.append(rel)
+
+        # Anything present on disk but not in manifest <file href="..."> gets added
+        missing = [rel for rel in all_files if rel not in existing_hrefs]
+
+        # Create or reuse a "catch-all" resource
+        extra_res_id = "PPC_EXTRA_FILES"
+        extra_res = None
+        for r in resources.findall(_q("resource")):
+            if (r.get("identifier") or "").strip() == extra_res_id:
+                extra_res = r
+                break
+
+        if extra_res is None:
+            extra_res = ET.SubElement(resources, _q("resource"))
+            extra_res.set("identifier", extra_res_id)
+            extra_res.set("type", "webcontent")
+            # Some importers like an href on webcontent resources
+            if all_files:
+                extra_res.set("href", all_files[0])
+
+        added = 0
+        for rel in missing:
+            fe = ET.SubElement(extra_res, _q("file"))
+            fe.set("href", rel)
+            added += 1
+
+        # Write back (with xml declaration)
+        tree.write(str(manifest_path), encoding="utf-8", xml_declaration=True)
+
+        # Repack to a temp zip, then replace original
+        tmp_out = imscc_path.with_suffix(".imscc.tmp")
+        if tmp_out.exists():
+            tmp_out.unlink()
+
+        with zipfile.ZipFile(str(tmp_out), "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for p in extract_dir.rglob("*"):
+                if p.is_dir():
+                    continue
+                arcname = p.relative_to(extract_dir).as_posix()
+                zf.write(str(p), arcname)
+
+        tmp_out.replace(imscc_path)
+
+        return (added, len(all_files))
+
+    def fix_output_manifest(self) -> None:
+        target = self.out_path_last
+        if target is None or not target.exists():
+            QMessageBox.information(self, "No output loaded", "Run Conversion or Read Output (.imscc) first.")
+            return
+
+        try:
+            self._set_main_controls_enabled(False)
+            self.log.appendPlainText("\n--- Fixing output imsmanifest.xml (include all files) ---\n")
+
+            added, total = self._ensure_manifest_includes_all_files(target)
+
+            self.log.appendPlainText(f"Manifest fix complete. Files seen: {total}. Added to manifest: {added}\n")
+
+            # Reload output state so the viewer reflects the updated manifest
+            try:
+                model = read_cartridge(target, logger=lambda s: self.log.appendPlainText(s))
+                self.on_done_model(model)
+            except Exception:
+                pass
+
+            self.load_output_cartridge(target, out_model=self.out_model)
+            self.view_mode.setCurrentText("Unzipped view (Output raw)")
+            self.render_current_view()
+
+            QMessageBox.information(
+                self,
+                "Manifest updated",
+                f"Updated imsmanifest.xml.\n\nAdded entries: {added}\nTotal files found: {total}\n\nFile:\n{target}",
+            )
+        except Exception:
+            tb = traceback.format_exc()
+            self.log.appendPlainText("\nERROR while fixing manifest:\n" + tb)
+            QMessageBox.critical(self, "Manifest fix failed", "See log for details.")
+        finally:
+            self._set_main_controls_enabled(True)
+
     # ---------- conversion ----------
     def run_conversion(self):
         if not self.bb_path or not self.template_path:
@@ -2085,6 +2506,12 @@ class MainWindow(QMainWindow):
     def on_done(self, out_path: str):
         p = Path(out_path).resolve()
         self.log.appendPlainText(f"\nDone.\nWrote: {p}")
+
+        # Remember where we saved the last converted file, for the output picker default
+        try:
+            self.last_output_dir = p.parent
+        except Exception:
+            self.last_output_dir = EXPORTS_DIR
 
         try:
             self.log.appendPlainText("\nReading output cartridge (auto)...\n")
