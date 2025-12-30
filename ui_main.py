@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMdiArea,
     QMenu,
     QMessageBox,
     QPushButton,
@@ -58,6 +59,7 @@ from PySide6.QtWidgets import (
     QRadioButton,
     QButtonGroup,
     QGroupBox,
+    QGridLayout,
 )
 
 APP_ORG = "Krowsingre"
@@ -164,6 +166,9 @@ class PreferencesDialog(QDialog):
         )
         self.apply_btn = self.button_box.button(QDialogButtonBox.Apply)
         self.apply_btn.setEnabled(False)
+
+        self.clear_prefs_btn = self.button_box.addButton("Clear Preferences", QDialogButtonBox.ResetRole)
+        self.clear_prefs_btn.clicked.connect(self._on_clear_preferences_clicked)
         layout.addRow(self.button_box)
 
         # enable Apply when anything changes
@@ -227,6 +232,35 @@ class PreferencesDialog(QDialog):
             self.output_dir_edit.clear()
             self._mark_dirty()
 
+    def _on_clear_preferences_clicked(self) -> None:
+        resp = QMessageBox.question(
+            self,
+            "Clear Preferences",
+            "This will clear all saved preferences and restore defaults. Continue?",
+        )
+        if resp != QMessageBox.StandardButton.Yes:
+            return
+
+        try:
+            s = QSettings(APP_ORG, APP_NAME)
+            s.beginGroup("prefs")
+            s.remove("")
+            s.endGroup()
+        except Exception:
+            pass
+
+        # Reset UI controls to defaults
+        self.theme_combo.setCurrentText("System")
+        self.template_edit.clear()
+        self.output_dir_edit.clear()
+        self.subfolder_cb.setChecked(True)
+
+        self.rb_name_from_input.setChecked(True)
+        self.fixed_name_edit.setText("converted.imscc")
+        self.fixed_name_edit.setEnabled(False)
+
+        # Apply immediately (keeps dialog open)
+        self._emit_applied()
 
     def _mark_dirty(self) -> None:
         if self.apply_btn is not None:
@@ -291,7 +325,7 @@ def apply_theme(app: QApplication, mode: str) -> None:
     # Always clear styles first so previous theme styles don't leak
     app.setStyleSheet("")
 
-    # Helper: force menus readable regardless of palette quirks
+    # Helper: keep menus + comboboxes readable regardless of palette quirks
     def set_menu_styles(bg: str, fg: str, sel_bg: str, sel_fg: str, border: str) -> None:
         app.setStyleSheet(f"""
             QMenuBar {{
@@ -351,6 +385,7 @@ def apply_theme(app: QApplication, mode: str) -> None:
             }}
         """)
 
+    mode = (mode or "system").strip().lower()
 
     if mode == "dark":
         p = QPalette()
@@ -365,12 +400,69 @@ def apply_theme(app: QApplication, mode: str) -> None:
         p.setColor(QPalette.HighlightedText, QColor(255, 255, 255))
         app.setPalette(p)
 
-        set_menu_styles(bg="#2d2d2d", fg="#f0f0f0", sel_bg="#465f7a", sel_fg="#ffffff", border="#666666")
+        set_menu_styles(
+            bg="#2d2d2d",
+            fg="#f0f0f0",
+            sel_bg="#465f7a",
+            sel_fg="#ffffff",
+            border="#666666",
+        )
         return
 
+    # Light/System
     app.setPalette(QApplication.style().standardPalette())
-    set_menu_styles(bg="#f2f2f2", fg="#111111", sel_bg="#cfe3ff", sel_fg="#000000", border="#bdbdbd")
+    set_menu_styles(
+        bg="#f2f2f2",
+        fg="#111111",
+        sel_bg="#cfe3ff",
+        sel_fg="#000000",
+        border="#bdbdbd",
+    )
 
+    # Subtle depth only for buttons in Light/System.
+    # Qt stylesheets don't support box-shadow, so use a gentle gradient + border.
+    app.setStyleSheet(app.styleSheet() + """
+        QPushButton {
+            background-color: #f5f5f5;
+            color: #000000;
+            border: 1px solid #bcbcbc;
+            border-radius: 4px;
+            padding: 6px 12px;
+
+            background-image: qlineargradient(
+                x1:0, y1:0,
+                x2:0, y2:1,
+                stop:0 #ffffff,
+                stop:1 #eaeaea
+            );
+        }
+
+        QPushButton:hover {
+            background-image: qlineargradient(
+                x1:0, y1:0,
+                x2:0, y2:1,
+                stop:0 #ffffff,
+                stop:1 #e0e0e0
+            );
+        }
+
+        QPushButton:pressed {
+            background-image: qlineargradient(
+                x1:0, y1:0,
+                x2:0, y2:1,
+                stop:0 #e0e0e0,
+                stop:1 #ffffff
+            );
+            border-color: #a8a8a8;
+        }
+
+        QPushButton:disabled {
+            background-image: none;
+            background-color: #e6e6e6;
+            color: #9a9a9a;
+            border-color: #d0d0d0;
+        }
+    """)
 
 # -----------------------------
 # Portable sandbox paths (PPC)
@@ -873,9 +965,31 @@ class MainWindow(QMainWindow):
         act_clear_log.triggered.connect(self.clear_log)
         tools_menu.addAction(act_clear_log)
 
-        act_reset = QAction("Reset App", self)
+        act_reset = QAction("Reset Session", self)
         act_reset.triggered.connect(self.reset_app)
         tools_menu.addAction(act_reset)
+
+        tools_menu.addSeparator()
+
+        act_read_output = QAction("Read Output (.imscc)...", self)
+        act_read_output.triggered.connect(self.choose_and_read_output)
+        tools_menu.addAction(act_read_output)
+
+        act_manifest_audit = QAction("Manifest Audit (Output)", self)
+        act_manifest_audit.triggered.connect(self.manifest_audit_output)
+        tools_menu.addAction(act_manifest_audit)
+
+        # -------- Windows --------
+        windows_menu = menubar.addMenu("Windows")
+
+        act_new_tab = QAction("New Tab", self)
+        act_new_tab.triggered.connect(self.open_new_tab_instance)
+        windows_menu.addAction(act_new_tab)
+
+        act_new_window = QAction("New Window", self)
+        act_new_window.triggered.connect(self.open_new_window_instance)
+        windows_menu.addAction(act_new_window)
+
 
         # -------- Help --------
         help_menu = menubar.addMenu("Help")
@@ -941,6 +1055,112 @@ class MainWindow(QMainWindow):
             "Tip: Lock a template and output folder in Preferences for faster conversions."
         )
         QMessageBox.information(self, "About PPCs Converter", text)
+
+
+    # ---------- Windows navigation ----------
+    def _find_mdi_area(self) -> QMdiArea | None:
+        p = self.parent()
+        while p is not None:
+            if isinstance(p, QMdiArea):
+                return p
+            p = p.parent()
+        return None
+
+    def open_new_tab_instance(self) -> None:
+        """
+        Open a new instance inside the app's tab host when available.
+        Falls back to opening a separate window when not hosted.
+        """
+        try:
+            from PySide6.QtWidgets import QApplication
+            host = QApplication.instance().property("ppc_tab_host")  # type: ignore[attr-defined]
+        except Exception:
+            host = None
+
+        if host is not None and hasattr(host, "add_new_tab"):
+            try:
+                host.add_new_tab()
+                return
+            except Exception:
+                pass
+
+        self.open_new_window_instance()
+
+    def open_new_window_instance(self) -> None:
+        try:
+            w = MainWindow()
+            w.resize(self.width(), self.height())
+            w.show()
+            # Keep a reference so it isn't GC'd
+            if not hasattr(self, "_child_windows"):
+                self._child_windows = []  # type: ignore[attr-defined]
+            self._child_windows.append(w)  # type: ignore[attr-defined]
+        except Exception:
+            tb = traceback.format_exc()
+            self.log.appendPlainText("\nERROR opening new window:\n" + tb)
+            QMessageBox.critical(self, "New Window failed", "See log for details.")
+
+    # ---------- manifest audit ----------
+    def manifest_audit_output(self) -> None:
+        if not self.out_reader_state:
+            QMessageBox.information(self, "No output loaded", "Run Conversion or read an output cartridge first.")
+            return
+
+        state = self.out_reader_state
+        out_root = state.bb_root
+        _, href_to_id = self._manifest_maps(state)
+
+        all_rel = []
+        try:
+            all_rel = [p.relative_to(out_root).as_posix() for p in self.out_raw_files]
+        except Exception:
+            all_rel = []
+
+        # Skip obvious non-content
+        def skip(rel: str) -> bool:
+            r = rel.replace("\\", "/").lstrip("/")
+            name = r.split("/")[-1].lower()
+            return name in {"imsmanifest.xml", ".ds_store", "thumbs.db"} or name.endswith("/")
+
+        disk_files = [r for r in all_rel if not skip(r)]
+        manifest_files = [r for r in href_to_id.keys() if not skip(r)]
+
+        disk_set = set(disk_files)
+        man_set = set(manifest_files)
+
+        missing_in_manifest = sorted(disk_set - man_set)
+        missing_on_disk = sorted(man_set - disk_set)
+
+        text = (
+            "Manifest Audit (Output)\n\n"
+            f"Unzipped root: {out_root}\n"
+            f"Disk files (filtered): {len(disk_files)}\n"
+            f"Manifest file hrefs (filtered): {len(manifest_files)}\n\n"
+            f"Files on disk but NOT in manifest: {len(missing_in_manifest)}\n"
+            f"Files in manifest but NOT on disk: {len(missing_on_disk)}\n"
+        )
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Manifest Audit (Output)")
+        dlg.resize(820, 620)
+
+        v = QVBoxLayout(dlg)
+        view = QTextBrowser()
+        view.setPlainText(
+            text
+            + "\n--- On disk but not in manifest ---\n"
+            + ("\n".join(missing_in_manifest) if missing_in_manifest else "(none)")
+            + "\n\n--- In manifest but not on disk ---\n"
+            + ("\n".join(missing_on_disk) if missing_on_disk else "(none)")
+        )
+        v.addWidget(view, 1)
+
+        btns = QDialogButtonBox(QDialogButtonBox.Close)
+        btns.rejected.connect(dlg.reject)
+        btns.accepted.connect(dlg.accept)
+        v.addWidget(btns)
+
+        dlg.exec()
 
     # ---------- Recent inputs + License ----------
     def _recent_settings_key(self) -> str:
@@ -1410,43 +1630,56 @@ class MainWindow(QMainWindow):
         root = QWidget()
         self.setCentralWidget(root)
         layout = QVBoxLayout(root)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
 
-        top = QHBoxLayout()
+        top = QGridLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setHorizontalSpacing(6)
+        top.setVerticalSpacing(6)
         layout.addLayout(top)
 
+        # Row 0: Blackboard export
         self.bb_edit = QLineEdit()
         self.bb_edit.setPlaceholderText("Blackboard cartridge (.imscc)")
         self.bb_edit.setReadOnly(True)
 
+        btn_bb = QPushButton("Load Blackboard Export (.imscc)")
+        btn_bb.clicked.connect(self.choose_bb)
+
+        top.addWidget(btn_bb, 0, 0)
+        top.addWidget(self.bb_edit, 0, 1)
+        # Row 1: Populi template
         self.template_edit = QLineEdit()
         self.template_edit.setPlaceholderText("Populi template cartridge (.imscc)")
         self.template_edit.setReadOnly(True)
 
-        btn_bb = QPushButton("Choose Blackboard Export (.imscc)")
-        btn_bb.clicked.connect(self.choose_bb)
-
-        btn_template = QPushButton("Choose Populi Template (.imscc)")
+        btn_template = QPushButton("Load Populi Template (.imscc)")
         btn_template.clicked.connect(self.choose_template)
 
-        top.addWidget(btn_bb)
-        top.addWidget(self.bb_edit, 1)
-        top.addWidget(btn_template)
-        top.addWidget(self.template_edit, 1)
+        top.addWidget(btn_template, 1, 0)
+        top.addWidget(self.template_edit, 1, 1)
+        # Row 2: Run Conversion
+        self.run_btn = QPushButton("Run Conversion")
+        self.run_btn.clicked.connect(self.run_conversion)
+        top.addWidget(self.run_btn, 2, 0)
 
+        # Column sizing: keep path fields about half width
+        top.addWidget(QWidget(), 0, 2)
+        top.addWidget(QWidget(), 1, 2)
+        top.addWidget(QWidget(), 2, 2)
+        top.setColumnStretch(1, 1)
+        top.setColumnStretch(2, 1)
+        top.setColumnMinimumWidth(1, 860)
         if self.template_path:
             self.template_edit.setText(str(self.template_path))
+        # Limit path field width; let the remaining space be a stretch column
+        tools_row = QHBoxLayout()
+        layout.addLayout(tools_row)
 
-        read_row = QHBoxLayout()
-        layout.addLayout(read_row)
-
-        self.read_bb_btn = QPushButton("Read Blackboard")
-        self.read_bb_btn.clicked.connect(self.read_blackboard_only)
-
-        self.read_template_btn = QPushButton("Read Populi Template")
-        self.read_template_btn.clicked.connect(self.read_template_only)
-
-        self.read_btn = QPushButton("Read Both (Build Populi View)")
-        self.read_btn.clicked.connect(self.read_both_build_populi)
+        self.read_out_btn = QPushButton("Read Output (.imscc)")
+        self.read_out_btn.clicked.connect(self.choose_and_read_output)
+        self.read_out_btn.setEnabled(True)
 
         self.undo_btn = QPushButton("Undo")
         self.undo_btn.clicked.connect(self.undo_move)
@@ -1456,19 +1689,10 @@ class MainWindow(QMainWindow):
         self.redo_btn.clicked.connect(self.redo_move)
         self.redo_btn.setEnabled(False)
 
-        read_row.addWidget(self.read_bb_btn)
-        read_row.addWidget(self.read_template_btn)
-        read_row.addWidget(self.read_btn)
-
-        self.read_out_btn = QPushButton("Read Output (.imscc)")
-        self.read_out_btn.clicked.connect(self.choose_and_read_output)
-        self.read_out_btn.setEnabled(True)
-
-        read_row.addWidget(self.read_out_btn)
-
-        read_row.addWidget(self.undo_btn)
-        read_row.addWidget(self.redo_btn)
-        read_row.addStretch(1)
+        tools_row.addWidget(self.read_out_btn)
+        tools_row.addWidget(self.undo_btn)
+        tools_row.addWidget(self.redo_btn)
+        tools_row.addStretch(1)
 
         action_row = QHBoxLayout()
         layout.addLayout(action_row)
@@ -1481,13 +1705,9 @@ class MainWindow(QMainWindow):
         self.relocate_out_btn.clicked.connect(self.relocate_selected_output_file)
         self.relocate_out_btn.setEnabled(False)
 
-        self.run_btn = QPushButton("Run Conversion")
-        self.run_btn.clicked.connect(self.run_conversion)
-
         action_row.addWidget(self.relocate_out_btn)
         action_row.addWidget(self.fix_manifest_btn)
         action_row.addStretch(1)
-        action_row.addWidget(self.run_btn)
 
         splitter = QSplitter()
         splitter.setOrientation(Qt.Horizontal)
@@ -1531,6 +1751,12 @@ class MainWindow(QMainWindow):
         self.raw_list = QListWidget()
         self.raw_list.itemSelectionChanged.connect(self.on_raw_selected)
 
+        # Context menu: jump between normal/raw views while keeping the same file selected
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._on_tree_context_menu)
+        self.raw_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.raw_list.customContextMenuRequested.connect(self._on_raw_context_menu)
+
         left_layout.addWidget(self.tree, 1)
         left_layout.addWidget(self.raw_list, 1)
         self.raw_list.hide()
@@ -1539,9 +1765,12 @@ class MainWindow(QMainWindow):
 
         right = QWidget()
         right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(6)
 
         move_row = QHBoxLayout()
         right_layout.addLayout(move_row)
+        move_row.setContentsMargins(0, 0, 0, 0)
 
         self.move_combo = QComboBox()
         self.move_combo.addItem("Move to...")
@@ -1647,10 +1876,6 @@ class MainWindow(QMainWindow):
 
     def _set_main_controls_enabled(self, enabled: bool) -> None:
         self.run_btn.setEnabled(enabled)
-        self.read_btn.setEnabled(enabled)
-        self.read_bb_btn.setEnabled(enabled)
-        self.read_template_btn.setEnabled(enabled)
-        self.read_out_btn.setEnabled(enabled)
 
         self.fix_manifest_btn.setEnabled(
             enabled and self.out_path_last is not None and self.out_path_last.exists()
@@ -1675,30 +1900,44 @@ class MainWindow(QMainWindow):
     # (choose_bb, choose_template, choose_out, choose_and_read_output, reset_app, conversion, manifest fix, etc.)
 
     def choose_bb(self):
+
+
         p, _ = QFileDialog.getOpenFileName(self, "Select Blackboard cartridge", "", "Cartridge (*.imscc)")
-        if p:
-            self.bb_path = Path(p)
-            self.bb_edit.setText(p)
+
+
+        if not p:
+
+
+            return
+
+
+        self.bb_path = Path(p)
+
+
+        self.bb_edit.setText(p)
+
+
+        self._load_blackboard_into_reader()
 
     def choose_template(self):
-        start_dir = ""
-        try:
-            if self.prefs.locked_template_path:
-                lt = Path(self.prefs.locked_template_path)
-                if lt.exists():
-                    start_dir = str(lt.parent)
-        except Exception:
-            start_dir = ""
 
-        p, _ = QFileDialog.getOpenFileName(
-            self,
-            "Select Populi template cartridge",
-            start_dir,
-            "Cartridge (*.imscc)",
-        )
-        if p:
-            self.template_path = Path(p)
-            self.template_edit.setText(p)
+
+        p, _ = QFileDialog.getOpenFileName(self, "Select Populi template cartridge", "", "Cartridge (*.imscc)")
+
+
+        if not p:
+
+
+            return
+
+
+        self.template_path = Path(p)
+
+
+        self.template_edit.setText(p)
+
+
+        self._load_template_into_reader()
     def _output_picker_start_dir(self) -> Path:
         if self.out_path_last and self.out_path_last.exists():
             return self.out_path_last.parent
@@ -1778,11 +2017,32 @@ class MainWindow(QMainWindow):
 
         _wipe_dir_contents(WORK_DIR)
 
+        
         self.bb_path = None
         self.template_path = None
 
         self.bb_edit.clear()
         self.template_edit.clear()
+
+        # Restore any locked preferences (Reset Session should not wipe saved choices)
+        if self.prefs.locked_template_path:
+            try:
+                tp = Path(self.prefs.locked_template_path)
+                if tp.exists() and tp.is_file():
+                    self.template_path = tp
+                    self.template_edit.setText(str(tp))
+            except Exception:
+                pass
+
+        # Reset output directory back to the locked output folder if one is set
+        self.last_output_dir = EXPORTS_DIR
+        if self.prefs.locked_output_dir:
+            try:
+                d = Path(self.prefs.locked_output_dir)
+                if d.exists() and d.is_dir():
+                    self.last_output_dir = d
+            except Exception:
+                pass
 
         self.pop_week_numbers = []
         self.preview_items = []
@@ -1867,6 +2127,302 @@ class MainWindow(QMainWindow):
             op.write_text(json.dumps(self.overrides, indent=2, ensure_ascii=False), encoding="utf-8")
         except Exception:
             self.log.appendPlainText("Warning: Could not write overrides JSON.")
+
+
+    # ---------- selection-aware view switching ----------
+    def _norm_rel(self, rel: str) -> str:
+        return rel.replace("\\", "/").lstrip("/")
+
+    def _manifest_maps(self, state: ReaderState | None) -> tuple[dict[str, str], dict[str, str]]:
+        """
+        Returns (id_to_href, href_to_id) from imsmanifest.xml for the given reader state.
+        Best-effort: handles namespaces and picks sensible hrefs.
+        """
+        if state is None or not state.manifest_path or not state.manifest_path.exists():
+            return ({}, {})
+
+        cache_key = f"_manifest_cache_{id(state)}"
+        cached = getattr(self, cache_key, None)
+        if isinstance(cached, tuple) and len(cached) == 2:
+            a, b = cached
+            if isinstance(a, dict) and isinstance(b, dict):
+                return a, b
+
+        id_to_href: dict[str, str] = {}
+        href_to_id: dict[str, str] = {}
+
+        try:
+            raw = state.manifest_path.read_text(encoding="utf-8", errors="replace")
+            root = ET.fromstring(raw)
+
+            def _ns_of(tag: str) -> str:
+                if tag.startswith("{") and "}" in tag:
+                    return tag.split("}", 1)[0][1:]
+                return ""
+
+            ns = _ns_of(root.tag)
+
+            def _q(name: str) -> str:
+                return f"{{{ns}}}{name}" if ns else name
+
+            # Build maps from <resources><resource identifier="..."> with @href or first <file href="...">
+            resources = root.find(".//" + _q("resources"))
+            if resources is not None:
+                for res in resources.findall(_q("resource")):
+                    rid = (res.get("identifier") or "").strip()
+                    if not rid:
+                        continue
+                    href = (res.get("href") or "").strip()
+                    if not href:
+                        # pick first file href
+                        file_el = res.find(_q("file"))
+                        if file_el is not None:
+                            href = (file_el.get("href") or "").strip()
+                    if not href:
+                        continue
+                    href = self._norm_rel(href)
+                    id_to_href[rid] = href
+                    href_to_id.setdefault(href, rid)
+
+                    # also map each <file href="..."> back to this resource id
+                    for fe in res.findall(_q("file")):
+                        fh = (fe.get("href") or "").strip()
+                        if not fh:
+                            continue
+                        fh = self._norm_rel(fh)
+                        href_to_id.setdefault(fh, rid)
+
+        except Exception:
+            # Best effort only
+            id_to_href = {}
+            href_to_id = {}
+
+        setattr(self, cache_key, (id_to_href, href_to_id))
+        return id_to_href, href_to_id
+
+    def _raw_item_index_for_rel(self, rel: str) -> int:
+        reln = self._norm_rel(rel)
+        for i in range(self.raw_list.count()):
+            it = self.raw_list.item(i)
+            if it and self._norm_rel(it.text()) == reln:
+                return i
+        return -1
+
+    def _select_raw_by_rel(self, rel: str) -> bool:
+        idx = self._raw_item_index_for_rel(rel)
+        if idx < 0:
+            return False
+        self.raw_list.blockSignals(True)
+        try:
+            self.raw_list.setCurrentRow(idx)
+            it = self.raw_list.item(idx)
+            if it:
+                self.raw_list.scrollToItem(it)
+        finally:
+            self.raw_list.blockSignals(False)
+        return True
+
+    def _find_tree_item_by_ref_or_href(self, ref_or_href: str) -> QTreeWidgetItem | None:
+        target = (ref_or_href or "").strip()
+        if not target:
+            return None
+
+        def walk(item: QTreeWidgetItem) -> QTreeWidgetItem | None:
+            # Column 1 is "id/ref"
+            try:
+                if (item.text(1) or "").strip() == target:
+                    return item
+            except Exception:
+                pass
+            for i in range(item.childCount()):
+                found = walk(item.child(i))
+                if found is not None:
+                    return found
+            return None
+
+        for i in range(self.tree.topLevelItemCount()):
+            top = self.tree.topLevelItem(i)
+            if top is None:
+                continue
+            found = walk(top)
+            if found is not None:
+                return found
+        return None
+
+    def _select_tree_item(self, item: QTreeWidgetItem) -> None:
+        self.tree.blockSignals(True)
+        try:
+            self.tree.clearSelection()
+            item.setSelected(True)
+            self.tree.setCurrentItem(item)
+            self.tree.scrollToItem(item)
+        finally:
+            self.tree.blockSignals(False)
+
+    def _current_tree_ref(self) -> str | None:
+        items = self.tree.selectedItems()
+        if not items:
+            return None
+        ref = (items[0].text(1) or "").strip()
+        return ref or None
+
+    def _current_raw_rel(self) -> str | None:
+        items = self.raw_list.selectedItems()
+        if not items:
+            return None
+        rel = (items[0].text() or "").strip()
+        return rel or None
+
+    def _active_reader_state_for_mode(self, mode: str) -> ReaderState | None:
+        mode = mode.strip()
+        if mode in {"Blackboard view", "Unzipped view (Blackboard raw)"}:
+            return self.bb_reader_state
+        if mode in {"Output view", "Unzipped view (Output raw)"}:
+            return self.out_reader_state
+        if mode in {"Unzipped view (Template raw)"}:
+            return self.template_reader_state
+        return None
+
+    def _normal_mode_for_raw_mode(self, raw_mode: str) -> str | None:
+        raw_mode = raw_mode.strip()
+        if raw_mode == "Unzipped view (Blackboard raw)":
+            return "Blackboard view"
+        if raw_mode == "Unzipped view (Output raw)":
+            return "Output view"
+        return None  # template raw has no normal mode
+
+    def _raw_mode_for_normal_mode(self, normal_mode: str) -> str | None:
+        normal_mode = normal_mode.strip()
+        if normal_mode == "Blackboard view":
+            return "Unzipped view (Blackboard raw)"
+        if normal_mode == "Output view":
+            return "Unzipped view (Output raw)"
+        return None
+
+    def _resolve_tree_selection_to_rel(self, mode: str) -> str | None:
+        """
+        Given current tree selection in a "normal" view, return the best matching relative file path
+        for the corresponding raw view.
+        """
+        ref = self._current_tree_ref()
+        if not ref:
+            return None
+
+        # If it already looks like a file path, use it.
+        if "/" in ref or "\\" in ref or "." in ref:
+            candidate = self._norm_rel(ref)
+            if candidate:
+                return candidate
+
+        state = self._active_reader_state_for_mode(mode)
+        id_to_href, _ = self._manifest_maps(state)
+
+        # Common case: ref is an identifier / identifierref
+        href = id_to_href.get(ref)
+        if href:
+            return href
+
+        # Sometimes ref strings contain an identifier embedded (best-effort)
+        for k, v in id_to_href.items():
+            if k and k in ref:
+                return v
+
+        return None
+
+    def _resolve_raw_rel_to_tree_ref(self, raw_mode: str, rel: str) -> str | None:
+        """
+        Given a raw relative path, return a likely ref that exists in the tree (identifier or href).
+        """
+        reln = self._norm_rel(rel)
+        if not reln:
+            return None
+
+        state = self._active_reader_state_for_mode(raw_mode)
+        _, href_to_id = self._manifest_maps(state)
+
+        # Prefer selecting by identifier if possible (more stable than href in some trees)
+        rid = href_to_id.get(reln)
+        if rid:
+            return rid
+
+        return reln
+
+    def swap_to_raw_view_for_selected(self) -> None:
+        mode = self.view_mode.currentText().strip()
+        raw_mode = self._raw_mode_for_normal_mode(mode)
+        if not raw_mode:
+            return
+
+        rel = self._resolve_tree_selection_to_rel(mode)
+        if not rel:
+            QMessageBox.information(self, "No file", "Select a file-like item first.")
+            return
+
+        # Switch view then select
+        self.view_mode.setCurrentText(raw_mode)
+        self.render_current_view()
+        if not self._select_raw_by_rel(rel):
+            # Fallback: try selecting by normalized match only
+            QMessageBox.information(self, "Not found", "Could not locate that file in the raw view.")
+
+    def swap_to_normal_view_for_selected(self) -> None:
+        raw_mode = self.view_mode.currentText().strip()
+        normal_mode = self._normal_mode_for_raw_mode(raw_mode)
+        if not normal_mode:
+            return
+
+        rel = self._current_raw_rel()
+        if not rel:
+            QMessageBox.information(self, "No selection", "Select a file first.")
+            return
+
+        target_ref = self._resolve_raw_rel_to_tree_ref(raw_mode, rel)
+        if not target_ref:
+            return
+
+        self.view_mode.setCurrentText(normal_mode)
+        self.render_current_view()
+
+        # Try identifier first, then href
+        item = self._find_tree_item_by_ref_or_href(target_ref)
+        if item is None and target_ref != rel:
+            item = self._find_tree_item_by_ref_or_href(rel)
+
+        if item is None:
+            QMessageBox.information(self, "Not found", "Could not locate a matching item in the normal view.")
+            return
+
+        self._select_tree_item(item)
+
+    def _on_tree_context_menu(self, pos) -> None:
+        mode = self.view_mode.currentText().strip()
+        raw_mode = self._raw_mode_for_normal_mode(mode)
+        if raw_mode is None:
+            return
+
+        if not self.tree.selectedItems():
+            return
+
+        menu = QMenu(self)
+        act = QAction("Show this file in raw view", self)
+        act.triggered.connect(self.swap_to_raw_view_for_selected)
+        menu.addAction(act)
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def _on_raw_context_menu(self, pos) -> None:
+        raw_mode = self.view_mode.currentText().strip()
+        normal_mode = self._normal_mode_for_raw_mode(raw_mode)
+        if normal_mode is None:
+            return
+
+        if not self.raw_list.selectedItems():
+            return
+
+        menu = QMenu(self)
+        act = QAction("Show this file in normal view", self)
+        act.triggered.connect(self.swap_to_normal_view_for_selected)
+        menu.addAction(act)
+        menu.exec(self.raw_list.viewport().mapToGlobal(pos))
 
     # ---------- view switching ----------
     def on_view_mode_changed(self):
@@ -2037,6 +2593,32 @@ class MainWindow(QMainWindow):
         for n in self.out_tree:
             add_node(top, n)
 
+        # Include files that exist in the .imscc but are not referenced in imsmanifest.xml
+        try:
+            _, href_to_id = self._manifest_maps(self.out_reader_state)
+            out_root = self.out_reader_state.bb_root
+            disk = []
+            for p in self.out_raw_files:
+                try:
+                    rel = p.relative_to(out_root).as_posix()
+                except Exception:
+                    continue
+                # skip obvious non-content
+                name = rel.split("/")[-1].lower()
+                if name in {"imsmanifest.xml", ".ds_store", "thumbs.db"}:
+                    continue
+                disk.append(rel)
+            disk_set = set(disk)
+            man_set = set(href_to_id.keys())
+            excluded = sorted(disk_set - man_set)
+            if excluded:
+                ex_root = QTreeWidgetItem(["Excluded (not in manifest)", "", ""])
+                top.addChild(ex_root)
+                for rel in excluded:
+                    ex_root.addChild(QTreeWidgetItem([rel, rel, "excluded"]))
+        except Exception:
+            pass
+
         self.tree.expandToDepth(3)
 
     def render_populi_view(self):
@@ -2044,11 +2626,13 @@ class MainWindow(QMainWindow):
         self.populate_tree()
 
     # ---------- READ actions ----------
-    def read_blackboard_only(self):
+
+    def _load_blackboard_into_reader(self) -> None:
+        """Load the currently selected Blackboard export into the reader state (unzip + manifest parse)."""
         if not self.bb_path:
-            QMessageBox.warning(self, "Missing file", "Select a Blackboard export (.imscc) first.")
             return
 
+        # clear any existing state
         if self.bb_reader_state is not None:
             try:
                 cleanup_reader_state(self.bb_reader_state)
@@ -2056,24 +2640,27 @@ class MainWindow(QMainWindow):
                 pass
             self.bb_reader_state = None
 
-        self.log.appendPlainText("Reading Blackboard export (unzipping + manifest parse)...\n")
+        self.log.appendPlainText("Loading Blackboard export (unzipping + manifest parse)...\n")
         try:
             self.bb_reader_state = unzip_to_temp(self.bb_path)
             self.bb_raw_files = list_all_files(self.bb_reader_state.bb_root)
             self.bb_tree = parse_manifest_tree(self.bb_reader_state)
 
-            if self.view_mode.currentText().strip() in {"Blackboard view", "Unzipped view (Blackboard raw)"}:
+            # If user is already in BB raw view, refresh immediately
+            if self.view_mode.currentText().strip() == "Unzipped view (BB raw)":
                 self.render_current_view()
 
-            self.log.appendPlainText(f"Blackboard read complete. Raw files: {len(self.bb_raw_files)}\n")
+            self.log.appendPlainText(f"Blackboard loaded. Raw files: {len(self.bb_raw_files)}\n")
         except Exception:
             tb = traceback.format_exc()
-            self.log.appendPlainText("\nERROR while reading Blackboard:\n" + tb)
-            QMessageBox.critical(self, "Read failed", "See log for details.")
+            self.log.appendPlainText("\nERROR while loading Blackboard export:\n" + tb)
+            QMessageBox.critical(self, "Load failed", "See log for details.")
         finally:
             self._sync_move_controls()
 
-    def read_template_only(self):
+    def _load_template_into_reader(self) -> None:
+        """Load the currently selected Populi template into the reader state (unzip)."""
+        # respect locked template path if set and current isn't set
         if not self.template_path and self.prefs.locked_template_path:
             tp = Path(self.prefs.locked_template_path)
             if tp.exists():
@@ -2081,7 +2668,6 @@ class MainWindow(QMainWindow):
                 self.template_edit.setText(str(tp))
 
         if not self.template_path:
-            QMessageBox.warning(self, "Missing file", "Select a Populi template (.imscc) first.")
             return
 
         if self.template_reader_state is not None:
@@ -2091,7 +2677,7 @@ class MainWindow(QMainWindow):
                 pass
             self.template_reader_state = None
 
-        self.log.appendPlainText("Reading Populi template (unzipping)...\n")
+        self.log.appendPlainText("Loading Populi template (unzipping)...\n")
         try:
             self.template_reader_state = unzip_to_temp(self.template_path)
             self.template_raw_files = list_all_files(self.template_reader_state.bb_root)
@@ -2099,13 +2685,21 @@ class MainWindow(QMainWindow):
             if self.view_mode.currentText().strip() == "Unzipped view (Template raw)":
                 self.render_current_view()
 
-            self.log.appendPlainText(f"Template read complete. Raw files: {len(self.template_raw_files)}\n")
+            self.log.appendPlainText(f"Template loaded. Raw files: {len(self.template_raw_files)}\n")
         except Exception:
             tb = traceback.format_exc()
-            self.log.appendPlainText("\nERROR while reading template:\n" + tb)
-            QMessageBox.critical(self, "Read failed", "See log for details.")
+            self.log.appendPlainText("\nERROR while loading template:\n" + tb)
+            QMessageBox.critical(self, "Load failed", "See log for details.")
         finally:
             self._sync_move_controls()
+    def read_blackboard_only(self):
+        if not self.bb_path:
+            QMessageBox.warning(self, "Missing file", "Select a Blackboard export (.imscc) first.")
+            return
+        self._load_blackboard_into_reader()
+
+    def read_template_only(self):
+        self._load_template_into_reader()
 
     def read_both_build_populi(self):
         if not self.template_path and self.prefs.locked_template_path:
@@ -2869,6 +3463,17 @@ class MainWindow(QMainWindow):
         target_ok = self.parse_move_target(self.move_combo.currentText()) is not None
         any_selected = bool(self.selected_bb_ids())
         self.apply_move_btn.setEnabled(is_pop_view and target_ok and any_selected)
+
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Path bars should occupy exactly 48% of window width (52% reduction)
+        try:
+            w = int(self.width() * 0.35)
+            self.bb_edit.setMaximumWidth(w)
+            self.template_edit.setMaximumWidth(w)
+        except Exception:
+            pass
 
 
 def main() -> None:
