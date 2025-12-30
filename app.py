@@ -88,9 +88,9 @@ def main() -> int:
     _append_startup_log(logp, "PPC: qt plugin paths set")
 
     _append_startup_log(logp, "PPC: importing PySide6")
-    from PySide6.QtWidgets import QApplication, QSplashScreen
+    from PySide6.QtWidgets import QApplication, QSplashScreen, QMainWindow, QMdiArea
     from PySide6.QtGui import QIcon, QPixmap, QPainter, QPen
-    from PySide6.QtCore import Qt, QTimer, QRectF
+    from PySide6.QtCore import Qt, QTimer, QRectF, QEvent
 
     app = QApplication(sys.argv)
 
@@ -203,25 +203,214 @@ def main() -> int:
             splash.show()
             app.processEvents()
 
-    # Hold the window reference so it doesn't get GC'd
+    # ---- Tabbed host window (enables Windows → Navigation → New Tab) ----
+
+    class TabHost(QMainWindow):
+        """
+        Hosts one or more MainWindow instances.
+
+        - If there is only 1 instance, it is embedded directly as the central widget (no tab UI, no inner titlebar).
+        - If there are 2+ instances, a QMdiArea in TabbedView is used (tabs shown; closable only when >1).
+        """
+        def __init__(self):
+            super().__init__()
+            self._single: "MainWindow|None" = None
+            self._mdi: "QMdiArea|None" = None
+
+        def _on_subwindow_destroyed(self, *args) -> None:
+            # Trigger cleanup after a subwindow is closed via the tab bar close button.
+            QTimer.singleShot(0, self._post_tab_close_cleanup)
+
+        def _ensure_mdi(self) -> "QMdiArea":
+            if self._mdi is not None:
+                return self._mdi
+
+            mdi = QMdiArea()
+            mdi.setViewMode(QMdiArea.TabbedView)
+            mdi.setTabsMovable(True)
+            mdi.setTabsClosable(True)  # we will toggle based on count
+            self._mdi = mdi
+            self.setCentralWidget(mdi)
+            return mdi
+
+        def _subwindow_count(self) -> int:
+            if self._mdi is None:
+                return 0
+            try:
+                return len(self._mdi.subWindowList())
+            except Exception:
+                return 0
+
+        def _update_tabs_closable(self) -> None:
+            if self._mdi is None:
+                return
+            n = self._subwindow_count()
+            self._mdi.setTabsClosable(n > 1)
+
+        def _wrap_single_into_tabs(self) -> None:
+            # Move the current single embedded MainWindow into the tab host.
+            if self._single is None:
+                return
+            mdi = self._ensure_mdi()
+
+            w = self._single
+            self._single = None
+
+            # Ensure it can be embedded
+            w.setWindowFlags(Qt.Widget)
+
+            sub = mdi.addSubWindow(w)
+
+            try:
+                sub.setAttribute(Qt.WA_DeleteOnClose, True)
+                sub.destroyed.connect(self._on_subwindow_destroyed)
+            except Exception:
+                pass
+            # In TabbedView, the subwindow title becomes the tab label.
+            try:
+                sub.setWindowTitle(w.windowTitle())
+            except Exception:
+                pass
+
+            # Hide the subwindow frame/titlebar so we do not get double window chrome.
+            try:
+                sub.setWindowFlags(Qt.FramelessWindowHint)
+            except Exception:
+                pass
+
+            w.show()
+            self._update_tabs_closable()
+
+        def _unwrap_last_tab_to_single(self) -> None:
+            if self._mdi is None:
+                return
+            subs = self._mdi.subWindowList()
+            if len(subs) != 1:
+                return
+
+            sub = subs[0]
+            w = sub.widget()
+            if w is None:
+                return
+
+            try:
+                sub.setWidget(None)
+            except Exception:
+                pass
+            try:
+                sub.close()
+            except Exception:
+                pass
+
+            # Replace MDI with single widget
+            self._mdi.deleteLater()
+            self._mdi = None
+
+            self._single = w  # type: ignore[assignment]
+            try:
+                w.setWindowFlags(Qt.Widget)
+            except Exception:
+                pass
+            self.setCentralWidget(w)
+            w.show()
+
+        def add_new_tab(self):
+            from ui_main import MainWindow
+
+            # First instance: embed directly (no tabs)
+            if self._single is None and self._mdi is None:
+                w = MainWindow()
+                w.setWindowFlags(Qt.Widget)
+                self._single = w
+                self.setCentralWidget(w)
+                w.show()
+                return w
+
+            # Second instance: move single into tab host first
+            if self._mdi is None and self._single is not None:
+                self._wrap_single_into_tabs()
+
+            mdi = self._ensure_mdi()
+            w = MainWindow()
+            w.setWindowFlags(Qt.Widget)
+            sub = mdi.addSubWindow(w)
+
+            try:
+                sub.setAttribute(Qt.WA_DeleteOnClose, True)
+                sub.destroyed.connect(self._on_subwindow_destroyed)
+            except Exception:
+                pass
+
+            try:
+                sub.setWindowTitle(w.windowTitle())
+            except Exception:
+                pass
+
+            try:
+                sub.setWindowFlags(Qt.FramelessWindowHint)
+            except Exception:
+                pass
+
+            w.show()
+            try:
+                mdi.setActiveSubWindow(sub)
+            except Exception:
+                pass
+
+            self._update_tabs_closable()
+            return w
+
+        def close_active_tab(self) -> None:
+            # Only close a tab if there are 2+; otherwise close the whole app.
+            if self._mdi is None:
+                self.close()
+                return
+            if self._subwindow_count() <= 1:
+                self.close()
+                return
+            sub = self._mdi.activeSubWindow()
+            if sub is not None:
+                sub.close()
+            QTimer.singleShot(0, self._post_tab_close_cleanup)
+
+        def _post_tab_close_cleanup(self) -> None:
+            # After a tab closes, update closability and unwrap to single if only one remains.
+            if self._mdi is None:
+                return
+            self._update_tabs_closable()
+            if self._subwindow_count() == 1:
+                self._unwrap_last_tab_to_single()
+
+
+
+    # Hold references so nothing gets GC'd
     holder: dict[str, object] = {}
 
     def show_main_window() -> None:
-        _append_startup_log(logp, "PPC: creating MainWindow")
-        from ui_main import MainWindow
+        _append_startup_log(logp, "PPC: creating TabHost/MainWindow")
+        host = TabHost()
+        host.resize(1100, 700)
+        host.show()
+        holder["host"] = host
+        try:
+            app.setProperty("ppc_tab_host", host)
+        except Exception:
+            pass
 
-        w = MainWindow()
-        w.resize(1100, 700)
-        w.show()
+        # First tab
+        w = host.add_new_tab()
         holder["w"] = w
 
         if splash is not None:
             splash.stop()
-            splash.finish(w)
+            splash.finish(host)
 
     # Keep splash visible for ~4 seconds, then open the app
-    _append_startup_log(logp, "PPC: scheduling MainWindow show (+4s splash linger)")
-    QTimer.singleShot(4000, show_main_window)
+    if splash is not None:
+        _append_startup_log(logp, "PPC: scheduling MainWindow show (+4s splash linger)")
+        QTimer.singleShot(4000, show_main_window)
+    else:
+        show_main_window()
 
     _append_startup_log(logp, "PPC: entering event loop")
     return app.exec()
