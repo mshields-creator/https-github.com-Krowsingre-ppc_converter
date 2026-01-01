@@ -13,7 +13,6 @@ import shutil
 import sys
 import traceback
 import zipfile
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from xml.dom import minidom
@@ -49,6 +48,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QScrollArea,
     QSplitter,
+    QStackedWidget,
     QTabWidget,
     QTextBrowser,
     QTreeWidget,
@@ -83,6 +83,7 @@ class Preferences:
     auto_subfolder_per_conversion: bool = True
     output_naming_mode: str = "from_input"  # "from_input" or "fixed"
     fixed_output_name: str = "converted.imscc"
+    dev_mode: bool = False
 
 
 class PreferencesDialog(QDialog):
@@ -165,6 +166,16 @@ class PreferencesDialog(QDialog):
         naming_layout.addRow(self.rb_name_fixed, self.fixed_name_edit)
 
         layout.addRow(naming_box)
+
+        # Developer mode
+        self.dev_mode_cb = QCheckBox("Developer mode")
+        try:
+            self.dev_mode_cb.setChecked(bool(getattr(self._initial_prefs, "dev_mode", False)))
+        except Exception:
+            self.dev_mode_cb.setChecked(False)
+        self.dev_mode_cb.stateChanged.connect(self._mark_dirty)
+        layout.addRow(self.dev_mode_cb)
+
 
         # Buttons: OK / Cancel / Apply
         self.button_box = QDialogButtonBox(
@@ -265,6 +276,12 @@ class PreferencesDialog(QDialog):
         self.fixed_name_edit.setText("converted.imscc")
         self.fixed_name_edit.setEnabled(False)
 
+        try:
+            self.dev_mode_cb.setChecked(False)
+        except Exception:
+            pass
+
+
         # Apply immediately (keeps dialog open)
         self._emit_applied()
 
@@ -289,6 +306,7 @@ class PreferencesDialog(QDialog):
             auto_subfolder_per_conversion=self.subfolder_cb.isChecked(),
             output_naming_mode=output_naming_mode,
             fixed_output_name=fixed_name,
+            dev_mode=self.dev_mode_cb.isChecked(),
         )
 
     def _emit_applied(self) -> None:
@@ -314,6 +332,7 @@ def load_preferences() -> Preferences:
         auto_subfolder_per_conversion=bool(int(str(s.value("prefs/auto_subfolder_per_conversion", "1")))),
         output_naming_mode=str(s.value("prefs/output_naming_mode", "from_input")),
         fixed_output_name=str(s.value("prefs/fixed_output_name", "converted.imscc")),
+        dev_mode=bool(int(str(s.value("prefs/dev_mode", "0")))),
     )
 
 
@@ -325,8 +344,7 @@ def save_preferences(p: Preferences) -> None:
     s.setValue("prefs/auto_subfolder_per_conversion", "1" if p.auto_subfolder_per_conversion else "0")
     s.setValue("prefs/output_naming_mode", p.output_naming_mode)
     s.setValue("prefs/fixed_output_name", p.fixed_output_name)
-
-
+    s.setValue("prefs/dev_mode", "1" if getattr(p, "dev_mode", False) else "0")
 def apply_theme(app: QApplication, mode: str) -> None:
     # Always clear styles first so previous theme styles don't leak
     app.setStyleSheet("")
@@ -674,61 +692,64 @@ class ScanWorker(QObject):
 
 
 class _LogRouter:
-    """Routes log messages to one or more QPlainTextEdit panes.
+    """Tri-log router that matches the original behavior.
 
-    Each pane has a dropdown that selects which *source* it displays.
-    Messages are appended to every pane whose dropdown matches the message source.
-
-    Default sources are: Startup, Runtime, Errors.
+    - Startup messages go to Log 1 until startup completes.
+    - Runtime messages go to Log 2 by default.
+    - Error messages go to Log 3 (auto-detected, or explicitly via source="Errors").
     """
 
-    def __init__(self):
-        self._panes: list[tuple[QPlainTextEdit, QComboBox]] = []
+    def __init__(self, startup_edit: QPlainTextEdit, runtime_edit: QPlainTextEdit, errors_edit: QPlainTextEdit):
+        self.startup_edit = startup_edit
+        self.runtime_edit = runtime_edit
+        self.errors_edit = errors_edit
+        self._phase = "startup"  # "startup" or "runtime"
 
-    def add_pane(self, edit: QPlainTextEdit, source_combo: QComboBox) -> None:
-        self._panes.append((edit, source_combo))
+    def set_phase(self, phase: str) -> None:
+        phase = (phase or "").strip().lower()
+        if phase in {"startup", "runtime"}:
+            self._phase = phase
 
-    def appendPlainText(self, text: str, source: str | None = None) -> None:  # noqa: N802 (Qt-style API)
-        src = (source or "Runtime").strip() or "Runtime"
+    def appendPlainText(self, text: str, source: str | None = None) -> None:  # noqa: N802
         if text is None:
             return
-        # Keep log formatting stable: do not strip user-provided newlines.
         msg = str(text)
 
-        wrote = False
-        for edit, combo in self._panes:
-            try:
-                if combo.currentText().strip() == src:
-                    edit.appendPlainText(msg)
-                    wrote = True
-            except Exception:
-                pass
+        if source:
+            src = source.strip().lower()
+            if src.startswith("start"):
+                self.startup_edit.appendPlainText(msg)
+                return
+            if src.startswith("error"):
+                self.errors_edit.appendPlainText(msg)
+                return
+            self.runtime_edit.appendPlainText(msg)
+            return
 
-        # If no pane is currently set to this source, fall back to the middle pane (Runtime by default).
-        if not wrote and self._panes:
-            try:
-                self._panes[min(1, len(self._panes) - 1)][0].appendPlainText(msg)
-            except Exception:
-                pass
+        upper = msg.upper()
+        if "TRACEBACK" in upper or "EXCEPTION" in upper or "\nERROR" in upper or upper.strip().startswith("ERROR"):
+            self.errors_edit.appendPlainText(msg)
+            return
+
+        if self._phase == "startup":
+            self.startup_edit.appendPlainText(msg)
+        else:
+            self.runtime_edit.appendPlainText(msg)
 
     def clear(self) -> None:
-        for edit, _ in self._panes:
+        for e in (self.startup_edit, self.runtime_edit, self.errors_edit):
             try:
-                edit.clear()
+                e.clear()
             except Exception:
                 pass
 
     def blockSignals(self, block: bool) -> None:  # noqa: N802
-        # Some existing code may call this on self.log.
-        for edit, combo in self._panes:
+        for e in (self.startup_edit, self.runtime_edit, self.errors_edit):
             try:
-                edit.blockSignals(block)
+                e.blockSignals(block)
             except Exception:
                 pass
-            try:
-                combo.blockSignals(block)
-            except Exception:
-                pass
+
 
 
 class MainWindow(QMainWindow):
@@ -779,6 +800,12 @@ class MainWindow(QMainWindow):
             d = Path(self.prefs.locked_output_dir)
             if d.exists() and d.is_dir():
                 self.last_output_dir = d
+
+        # Apply dev-mode related UI (menu visibility + log tab enforcement)
+        try:
+            self._apply_dev_mode_from_prefs()
+        except Exception:
+            pass
 
         self.log.appendPlainText("Preferences applied.\n")
 
@@ -1070,18 +1097,18 @@ class MainWindow(QMainWindow):
 
         
         # -------- Dev --------
-        dev_menu = menubar.addMenu("Dev")
+        self.dev_menu = menubar.addMenu("Dev")
 
         self.act_dev_show_log_tab = QAction("Show Log Tab", self)
         self.act_dev_show_log_tab.setCheckable(True)
         # Default: visible. If toggled before UI tabs exist, we cache and apply later.
         self.act_dev_show_log_tab.setChecked(True)
         self.act_dev_show_log_tab.toggled.connect(self._dev_toggle_log_tab)
-        dev_menu.addAction(self.act_dev_show_log_tab)
+        self.dev_menu.addAction(self.act_dev_show_log_tab)
 
         act_dev_restart = QAction("Restart App (Dev)", self)
         act_dev_restart.triggered.connect(self._dev_restart_app)
-        dev_menu.addAction(act_dev_restart)
+        self.dev_menu.addAction(act_dev_restart)
 
 
         # -------- Help --------
@@ -1113,23 +1140,8 @@ class MainWindow(QMainWindow):
         dlg = PreferencesDialog(self, self.prefs)
         dlg.applied.connect(self._apply_preferences)
         dlg.exec()
+        # Preferences are saved in _apply_preferences via Apply/OK.
 
-        self.prefs = dlg.get_prefs()
-        save_preferences(self.prefs)
-
-        apply_theme(QApplication.instance(), self.prefs.theme_mode)
-        self.log.appendPlainText("Preferences not saved.\n")
-
-        if (not self.template_path) and self.prefs.locked_template_path:
-            tp = Path(self.prefs.locked_template_path)
-            if tp.exists():
-                self.template_path = tp
-                self.template_edit.setText(str(tp))
-
-        if self.prefs.locked_output_dir:
-            d = Path(self.prefs.locked_output_dir)
-            if d.exists() and d.is_dir():
-                self.last_output_dir = d
 
     def show_copyright(self) -> None:
         QMessageBox.information(
@@ -1226,8 +1238,10 @@ class MainWindow(QMainWindow):
             exe = sys.executable
             args = sys.argv[1:]
             if not getattr(sys, "frozen", False):
+                # Preserve script path when running from source
                 args = [sys.argv[0]] + args
 
+            # Start detached before quitting
             QProcess.startDetached(exe, args)
         except Exception:
             try:
@@ -1236,6 +1250,7 @@ class MainWindow(QMainWindow):
                 pass
             return
 
+        # Close all windows then quit
         try:
             if app is not None:
                 app.closeAllWindows()
@@ -1247,8 +1262,45 @@ class MainWindow(QMainWindow):
                 self.close()
             except Exception:
                 pass
+    def _apply_dev_mode_from_prefs(self) -> None:
+            """Apply dev-mode preference to UI.
+    
+            - When dev_mode is OFF:
+              * Dev menu is hidden
+              * Log tab is forced hidden
+              * The Dev > Show Log Tab action is unchecked
+            - When dev_mode is ON:
+              * Dev menu is visible
+              * Log tab is forced visible (auto-enabled)
+              * The Dev > Show Log Tab action is checked
+            """
+            enabled = bool(getattr(self.prefs, "dev_mode", False))
+    
+            # Show/hide the Dev menu itself
+            try:
+                if hasattr(self, "dev_menu") and self.dev_menu is not None:
+                    self.dev_menu.menuAction().setVisible(enabled)
+            except Exception:
+                pass
+    
+            # Sync the check state of the log-tab toggle, without re-entering handlers
+            try:
+                act = getattr(self, "act_dev_show_log_tab", None)
+                if act is not None:
+                    act.blockSignals(True)
+                    try:
+                        act.setChecked(bool(enabled))
+                    finally:
+                        act.blockSignals(False)
+            except Exception:
+                pass
+    
+            # Enforce the actual Log tab visibility
+            try:
+                self._set_log_tab_visible(bool(enabled))
+            except Exception:
+                pass
 
-    # ---------- Windows navigation ----------
     def _find_mdi_area(self) -> QMdiArea | None:
         p = self.parent()
         while p is not None:
@@ -2116,68 +2168,58 @@ class MainWindow(QMainWindow):
 
         right_layout.addWidget(self.right_tabs, 1)
 
-        # --- Log: three independent panes (Startup / Runtime / Errors) ---
-        self.log_router = _LogRouter()
-
+        
+        # --- Log: Startup / Runtime / Errors (selector relocated into current UI) ---
         self.log_tab_widget = QWidget()
         log_tab_layout = QVBoxLayout(self.log_tab_widget)
         log_tab_layout.setContentsMargins(0, 0, 0, 0)
         log_tab_layout.setSpacing(6)
 
-        def _make_log_pane(title: str, default_source: str) -> tuple[QWidget, QPlainTextEdit, QComboBox]:
-            pane = QWidget()
-            v = QVBoxLayout(pane)
-            v.setContentsMargins(0, 0, 0, 0)
-            v.setSpacing(4)
+        sel_bar = QWidget()
+        sel_layout = QHBoxLayout(sel_bar)
+        sel_layout.setContentsMargins(8, 6, 8, 0)
+        sel_layout.setSpacing(8)
 
-            header = QWidget()
-            h = QHBoxLayout(header)
-            h.setContentsMargins(0, 0, 0, 0)
-            h.setSpacing(6)
+        sel_layout.addWidget(QLabel("Log:"))
+        self.log_view_selector = QComboBox()
+        self.log_view_selector.addItems(["Startup", "Runtime", "Errors"])
+        self.log_view_selector.setCurrentText("Runtime")
+        sel_layout.addWidget(self.log_view_selector, 0)
+        sel_layout.addStretch(1)
 
-            lab = QLabel(title)
-            src_combo = QComboBox()
-            src_combo.addItems(["Startup", "Runtime", "Errors"])
-            if default_source in {"Startup", "Runtime", "Errors"}:
-                src_combo.setCurrentText(default_source)
+        log_tab_layout.addWidget(sel_bar, 0)
 
-            h.addWidget(lab)
-            h.addStretch(1)
-            h.addWidget(QLabel("Source:"))
-            h.addWidget(src_combo)
+        self.log_stack = QStackedWidget()
+        log_tab_layout.addWidget(self.log_stack, 1)
 
-            edit = QPlainTextEdit()
-            edit.setReadOnly(True)
-            edit.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        def _make_log_edit() -> QPlainTextEdit:
+            e = QPlainTextEdit()
+            e.setReadOnly(True)
+            e.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+            return e
 
-            v.addWidget(header)
-            v.addWidget(edit, 1)
-            return pane, edit, src_combo
+        self.log_edit_startup = _make_log_edit()
+        self.log_edit_runtime = _make_log_edit()
+        self.log_edit_errors = _make_log_edit()
 
-        log_split = QSplitter()
-        log_split.setOrientation(Qt.Vertical)
-        log_split.setChildrenCollapsible(False)
+        self.log_stack.addWidget(self.log_edit_startup)  # 0
+        self.log_stack.addWidget(self.log_edit_runtime)  # 1
+        self.log_stack.addWidget(self.log_edit_errors)   # 2
 
-        p1, e1, c1 = _make_log_pane("Log 1", "Startup")
-        p2, e2, c2 = _make_log_pane("Log 2", "Runtime")
-        p3, e3, c3 = _make_log_pane("Log 3", "Errors")
+        def _sync_log_stack() -> None:
+            t = self.log_view_selector.currentText().strip()
+            if t == "Startup":
+                self.log_stack.setCurrentIndex(0)
+            elif t == "Errors":
+                self.log_stack.setCurrentIndex(2)
+            else:
+                self.log_stack.setCurrentIndex(1)
 
-        log_split.addWidget(p1)
-        log_split.addWidget(p2)
-        log_split.addWidget(p3)
-        log_split.setStretchFactor(0, 1)
-        log_split.setStretchFactor(1, 2)
-        log_split.setStretchFactor(2, 1)
+        self.log_view_selector.currentIndexChanged.connect(_sync_log_stack)
+        _sync_log_stack()
 
-        log_tab_layout.addWidget(log_split, 1)
-
-        # Register panes with the router
-        self.log_router.add_pane(e1, c1)
-        self.log_router.add_pane(e2, c2)
-        self.log_router.add_pane(e3, c3)
-
-        # Expose router under the legacy name so existing code keeps working.
-        self.log = self.log_router
+        # Router that existing code writes to via self.log.appendPlainText(...)
+        self.log = _LogRouter(self.log_edit_startup, self.log_edit_runtime, self.log_edit_errors)
 
         self.right_tabs.addTab(self.log_tab_widget, "Log")
         # Dev menu state (default: log tab visible)
@@ -2294,6 +2336,18 @@ class MainWindow(QMainWindow):
         self._sync_move_controls()
 
         self._set_log_view_info(self._build_info_for_view(self.view_mode.currentText().strip()))
+
+        # Startup complete: subsequent log writes are considered Runtime by default.
+        try:
+            self.log.set_phase("runtime")
+        except Exception:
+            pass
+
+        # Apply dev mode preference (hides Dev menu and forces Log tab off when disabled).
+        try:
+            self._apply_dev_mode_from_prefs()
+        except Exception:
+            pass
 
     def _set_main_controls_enabled(self, enabled: bool) -> None:
         self.run_btn.setEnabled(enabled)
@@ -3080,7 +3134,7 @@ class MainWindow(QMainWindow):
             self.bb_tree = parse_manifest_tree(self.bb_reader_state)
 
             # If user is already in BB raw view, refresh immediately
-            if self.view_mode.currentText().strip() == "Unzipped view (BB raw)":
+            if self.view_mode.currentText().strip() == "Unzipped view (Blackboard raw)":
                 self.render_current_view()
 
             self.log.appendPlainText(f"Blackboard loaded. Raw files: {len(self.bb_raw_files)}\n")
