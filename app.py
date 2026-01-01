@@ -134,11 +134,11 @@ def main() -> int:
                 "I fight... for the users!",
                 "It's bio-digital jazz, man!",
                 "Starting slowly. On purpose.",
-                "Painting a happy little file-tree.",
+                "Painting a happy little file tree.",
                 "Checking pockets for spare updates.",                
-                "Ensuring everything looks purrfect.",                
                 "Establishing a sense of confidence.",
                 "Assembling with good-ish intentions.",
+                "Ensuring everything works purrrfectly.",
                 "Turning bugs into happy little features…",
                 "Captain Kirk always. Talked... Like this.",
                 "Looking for, uh, I mean, loading components.",
@@ -149,6 +149,7 @@ def main() -> int:
                 "Loading, with no erros, only happy little accidents…",
                 "Tucking in a cozy, little cabin... Right about, there.",
                 "Prepping the UI with a smooth even coat of Liquid Clear…",
+                "It's magic! And uh, yea, um ChatGPT... But, mostly magic!",
                 "Initializing things that really should've been ready already.",
             ]
             self._flavor = random.choice(self._flavor_lines)

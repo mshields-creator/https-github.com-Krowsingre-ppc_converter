@@ -1,6 +1,8 @@
 # ui_main.py
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import contextlib
 import html as _html
 import io
@@ -72,12 +74,14 @@ GITHUB_URL = "https://github.com/Krowsingre/ppcs-converter"
 
 @dataclass
 class Preferences:
-    theme_mode: str = "system"  # "system" | "light" | "dark"
-    locked_template_path: str = ""  # full path to template.imscc
-    locked_output_dir: str = ""  # folder
-    auto_subfolder_per_conversion: bool = True
+    theme_mode: str = "system"
+    locked_template_path: str = ""
+    locked_output_dir: str = ""
+    auto_apply_locked_template: bool = False
 
-    output_naming_mode: str = "from_input"  # "from_input" | "fixed"
+    # Output options
+    auto_subfolder_per_conversion: bool = True
+    output_naming_mode: str = "from_input"  # "from_input" or "fixed"
     fixed_output_name: str = "converted.imscc"
 
 
@@ -668,6 +672,65 @@ class ScanWorker(QObject):
             self.error.emit(traceback.format_exc())
 
 
+
+class _LogRouter:
+    """Routes log messages to one or more QPlainTextEdit panes.
+
+    Each pane has a dropdown that selects which *source* it displays.
+    Messages are appended to every pane whose dropdown matches the message source.
+
+    Default sources are: Startup, Runtime, Errors.
+    """
+
+    def __init__(self):
+        self._panes: list[tuple[QPlainTextEdit, QComboBox]] = []
+
+    def add_pane(self, edit: QPlainTextEdit, source_combo: QComboBox) -> None:
+        self._panes.append((edit, source_combo))
+
+    def appendPlainText(self, text: str, source: str | None = None) -> None:  # noqa: N802 (Qt-style API)
+        src = (source or "Runtime").strip() or "Runtime"
+        if text is None:
+            return
+        # Keep log formatting stable: do not strip user-provided newlines.
+        msg = str(text)
+
+        wrote = False
+        for edit, combo in self._panes:
+            try:
+                if combo.currentText().strip() == src:
+                    edit.appendPlainText(msg)
+                    wrote = True
+            except Exception:
+                pass
+
+        # If no pane is currently set to this source, fall back to the middle pane (Runtime by default).
+        if not wrote and self._panes:
+            try:
+                self._panes[min(1, len(self._panes) - 1)][0].appendPlainText(msg)
+            except Exception:
+                pass
+
+    def clear(self) -> None:
+        for edit, _ in self._panes:
+            try:
+                edit.clear()
+            except Exception:
+                pass
+
+    def blockSignals(self, block: bool) -> None:  # noqa: N802
+        # Some existing code may call this on self.log.
+        for edit, combo in self._panes:
+            try:
+                edit.blockSignals(block)
+            except Exception:
+                pass
+            try:
+                combo.blockSignals(block)
+            except Exception:
+                pass
+
+
 class MainWindow(QMainWindow):
     # ---------- XML + DOCX helpers ----------
     def _pretty_xml(self, raw: str) -> str:
@@ -1105,7 +1168,7 @@ class MainWindow(QMainWindow):
         self._dev_log_tab_visible = bool(visible)
 
         tabs = getattr(self, "right_tabs", None)
-        logw = getattr(self, "log", None)
+        logw = getattr(self, "log_tab_widget", None)
         if tabs is None or logw is None:
             return
 
@@ -1445,15 +1508,26 @@ class MainWindow(QMainWindow):
             self._left_find_prev()
 
     def _set_log_view_info(self, text: str) -> None:
-        """Append view/context info into the log without wiping prior history."""
+        """
+        Append view/context info to the Runtime log without wiping history.
+        Compatible with the _LogRouter abstraction.
+        """
         try:
-            t = (text or "").rstrip()
+            t = (text or "").strip()
             if not t:
                 return
+
+            # Avoid repeating the same view info
             if getattr(self, "_last_view_info", None) == t:
                 return
-            self._last_view_info = t  # type: ignore[attr-defined]
-            self.log.appendPlainText(f"\n[View]\n{t}\n")
+
+            self._last_view_info = t
+
+            # Append as a formatted block
+            self.log.appendPlainText(
+                f"\n[View]\n{t}\n",
+                source="Runtime",
+            )
         except Exception:
             pass
 
@@ -1539,7 +1613,7 @@ class MainWindow(QMainWindow):
             if msgs:
                 for line in list(msgs):
                     try:
-                        self.log.appendPlainText(str(line).rstrip() + "\n")
+                        self.log.appendPlainText(str(line).rstrip() + "\n", source="Startup")
                     except Exception:
                         pass
         finally:
@@ -2039,15 +2113,73 @@ class MainWindow(QMainWindow):
         self.raw_list.hide()
 
         self.right_tabs = QTabWidget()
-        
+
         right_layout.addWidget(self.right_tabs, 1)
 
-        self.log = QPlainTextEdit()
-        self.log.setReadOnly(True)
-        self.log.setLineWrapMode(QPlainTextEdit.WidgetWidth)
-        self.right_tabs.addTab(self.log, "Log")
-        
+        # --- Log: three independent panes (Startup / Runtime / Errors) ---
+        self.log_router = _LogRouter()
 
+        self.log_tab_widget = QWidget()
+        log_tab_layout = QVBoxLayout(self.log_tab_widget)
+        log_tab_layout.setContentsMargins(0, 0, 0, 0)
+        log_tab_layout.setSpacing(6)
+
+        def _make_log_pane(title: str, default_source: str) -> tuple[QWidget, QPlainTextEdit, QComboBox]:
+            pane = QWidget()
+            v = QVBoxLayout(pane)
+            v.setContentsMargins(0, 0, 0, 0)
+            v.setSpacing(4)
+
+            header = QWidget()
+            h = QHBoxLayout(header)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(6)
+
+            lab = QLabel(title)
+            src_combo = QComboBox()
+            src_combo.addItems(["Startup", "Runtime", "Errors"])
+            if default_source in {"Startup", "Runtime", "Errors"}:
+                src_combo.setCurrentText(default_source)
+
+            h.addWidget(lab)
+            h.addStretch(1)
+            h.addWidget(QLabel("Source:"))
+            h.addWidget(src_combo)
+
+            edit = QPlainTextEdit()
+            edit.setReadOnly(True)
+            edit.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+
+            v.addWidget(header)
+            v.addWidget(edit, 1)
+            return pane, edit, src_combo
+
+        log_split = QSplitter()
+        log_split.setOrientation(Qt.Vertical)
+        log_split.setChildrenCollapsible(False)
+
+        p1, e1, c1 = _make_log_pane("Log 1", "Startup")
+        p2, e2, c2 = _make_log_pane("Log 2", "Runtime")
+        p3, e3, c3 = _make_log_pane("Log 3", "Errors")
+
+        log_split.addWidget(p1)
+        log_split.addWidget(p2)
+        log_split.addWidget(p3)
+        log_split.setStretchFactor(0, 1)
+        log_split.setStretchFactor(1, 2)
+        log_split.setStretchFactor(2, 1)
+
+        log_tab_layout.addWidget(log_split, 1)
+
+        # Register panes with the router
+        self.log_router.add_pane(e1, c1)
+        self.log_router.add_pane(e2, c2)
+        self.log_router.add_pane(e3, c3)
+
+        # Expose router under the legacy name so existing code keeps working.
+        self.log = self.log_router
+
+        self.right_tabs.addTab(self.log_tab_widget, "Log")
         # Dev menu state (default: log tab visible)
         self._dev_log_tab_visible = True
         try:
@@ -3767,6 +3899,24 @@ class MainWindow(QMainWindow):
             self.html_view.setHtml(html)
             self.html_view.show()
             return
+
+
+        # XML (webpage view): show nicely formatted XML inside a webpage-style viewer
+        if mode == "Webpage view" and suf == ".xml":
+            try:
+                raw = p.read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                raw = ""
+            if raw.strip():
+                pretty = self._pretty_xml(raw)
+                escaped = _html.escape(pretty)
+                self.html_view.setHtml(
+                    '<pre style="white-space: pre-wrap; font-family: monospace;">'
+                    + escaped
+                    + "</pre>"
+                )
+                self.html_view.show()
+                return
 
         # Default: show as text
         try:
