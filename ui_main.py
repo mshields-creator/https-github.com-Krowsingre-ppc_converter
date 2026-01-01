@@ -844,7 +844,7 @@ class MainWindow(QMainWindow):
     def _update_output_manifest_paths(self, out_root: Path, old_rel: str, new_rel: str) -> None:
         manifest_path = out_root / "imsmanifest.xml"
         if not manifest_path.exists():
-            self.log.appendPlainText("Warning: imsmanifest.xml not found in output root, cannot update manifest paths.")
+            self.log.appendPlainText("Warning: imsmanifest.xml not found in output root, cannot update manifest paths. \n")
             return
 
         raw = manifest_path.read_text(encoding="utf-8", errors="replace")
@@ -853,9 +853,9 @@ class MainWindow(QMainWindow):
         except Exception:
             if old_rel in raw:
                 manifest_path.write_text(raw.replace(old_rel, new_rel), encoding="utf-8")
-                self.log.appendPlainText("Updated imsmanifest.xml using fallback text replace.")
+                self.log.appendPlainText("Updated imsmanifest.xml using fallback text replace. \n")
             else:
-                self.log.appendPlainText("No matching paths found in imsmanifest.xml.")
+                self.log.appendPlainText("No matching paths found in imsmanifest.xml. \n")
             return
 
         root = tree.getroot()
@@ -870,9 +870,9 @@ class MainWindow(QMainWindow):
         if changed:
             xml_out = ET.tostring(root, encoding="unicode")
             manifest_path.write_text(xml_out, encoding="utf-8")
-            self.log.appendPlainText(f"Updated imsmanifest.xml: {changed} href reference(s) changed.")
+            self.log.appendPlainText(f"Updated imsmanifest.xml: {changed} href reference(s) changed. \n")
         else:
-            self.log.appendPlainText("imsmanifest.xml: no exact href matches found to update.")
+            self.log.appendPlainText("imsmanifest.xml: no exact href matches found to update. \n")
 
     def _rewrite_output_references(self, out_root: Path, old_rel: str, new_rel: str) -> None:
         exts = {".html", ".htm", ".xhtml", ".xml", ".txt", ".json", ".csv"}
@@ -900,9 +900,9 @@ class MainWindow(QMainWindow):
                     pass
 
         if changed_files:
-            self.log.appendPlainText(f"Rewrote references in {changed_files} file(s), {changed_hits} replacement(s).")
+            self.log.appendPlainText(f"Rewrote references in {changed_files} file(s), {changed_hits} replacement(s). \n")
         else:
-            self.log.appendPlainText("No text references found to rewrite (best effort).")
+            self.log.appendPlainText("No text references found to rewrite (best effort). \n")
 
     def _rezip_folder_to_imscc(self, folder_root: Path, out_imscc_path: Path) -> None:
         out_imscc_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1055,7 +1055,7 @@ class MainWindow(QMainWindow):
         save_preferences(self.prefs)
 
         apply_theme(QApplication.instance(), self.prefs.theme_mode)
-        self.log.appendPlainText("Preferences saved.\n")
+        self.log.appendPlainText("Preferences not saved.\n")
 
         if (not self.template_path) and self.prefs.locked_template_path:
             tp = Path(self.prefs.locked_template_path)
@@ -1445,15 +1445,17 @@ class MainWindow(QMainWindow):
             self._left_find_prev()
 
     def _set_log_view_info(self, text: str) -> None:
-        self.log.blockSignals(True)
+        """Append view/context info into the log without wiping prior history."""
         try:
-            self.log.setPlainText((text.rstrip() + "\n") if text else "")
-            cur = self.log.textCursor()
-            cur.movePosition(QTextCursor.Start)
-            self.log.setTextCursor(cur)
-        finally:
-            self.log.blockSignals(False)
-
+            t = (text or "").rstrip()
+            if not t:
+                return
+            if getattr(self, "_last_view_info", None) == t:
+                return
+            self._last_view_info = t  # type: ignore[attr-defined]
+            self.log.appendPlainText(f"\n[View]\n{t}\n")
+        except Exception:
+            pass
 
     def _show_nonmodal_warning(self, title: str, message: str) -> None:
         """Dismissable, non-blocking warning."""
@@ -1473,7 +1475,7 @@ class MainWindow(QMainWindow):
         except Exception:
             # fallback to log only
             try:
-                self.log.appendPlainText(f"WARNING: {title}: {message}")
+                self.log.appendPlainText(f"WARNING: {title}: {message} \n")
             except Exception:
                 pass
 
@@ -1537,7 +1539,7 @@ class MainWindow(QMainWindow):
             if msgs:
                 for line in list(msgs):
                     try:
-                        self.log(line)
+                        self.log.appendPlainText(str(line).rstrip() + "\n")
                     except Exception:
                         pass
         finally:

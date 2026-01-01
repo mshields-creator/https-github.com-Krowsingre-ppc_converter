@@ -131,6 +131,8 @@ def main() -> int:
 
             self._flavor_lines = [
                 "Waking up the hamsters.",
+                "I fight... for the users!",
+                "It's bio-digital jazz, man!",
                 "Starting slowly. On purpose.",
                 "Painting a happy little file-tree.",
                 "Checking pockets for spare updates.",                
@@ -140,7 +142,7 @@ def main() -> int:
                 "Turning bugs into happy little features…",
                 "Captain Kirk always. Talked... Like this.",
                 "Looking for, uh, I mean, loading components.",
-                "Making sure the lights are: On. Off. On. Off.",
+                "Making sure the lights are on. off. on. off.",
                 "Putting everything where it belongs. Probably.",
                 "Stretching before doing something complicated.",
                 "Making space for our shy, foresty, critter friends.",                
@@ -219,62 +221,112 @@ def main() -> int:
 
             splash = SpinningSplash(pix)
             splash.show()
-            # Preload the locked template during the splash screen, if configured.
-            # This runs in a background thread and reports status to the main window log after launch.
+            # Preload preferences and (optionally) the locked template during the splash screen.
+            # This runs in a background thread so the spinner keeps moving.
+            # Results are forwarded to the first MainWindow instance via QApplication properties.
             try:
                 from PySide6.QtCore import QObject, Signal, QThread, QSettings
                 from PySide6.QtWidgets import QApplication
                 from pathlib import Path
-                from out_reader import unzip_to_temp, list_all_files
 
                 class _PreloadTemplateWorker(QObject):
                     finished = Signal(dict)
+
                     def run(self) -> None:
-                        result: dict = {"ok": False}
+                        res: dict = {"ok": False}
+
                         try:
                             settings = QSettings(APP_ORG, APP_NAME)
-                            locked = (settings.value("prefs/locked_template_path", "") or "").strip()
-                            if not locked:
-                                result["skipped"] = True
-                                self.finished.emit(result)
+
+                            # Read preferences we care about at boot
+                            theme = str(settings.value("prefs/theme_mode", "system") or "system").strip()
+                            locked_template = str(settings.value("prefs/locked_template_path", "") or "").strip()
+                            locked_outdir = str(settings.value("prefs/locked_output_dir", "") or "").strip()
+
+                            res["prefs"] = {
+                                "theme_mode": theme,
+                                "locked_template_path": locked_template,
+                                "locked_output_dir": locked_outdir,
+                            }
+
+                            # If no locked template, we're done.
+                            if not locked_template:
+                                res["skipped"] = True
+                                self.finished.emit(res)
                                 return
-                            tp = Path(locked)
+
+                            tp = Path(locked_template)
                             if not tp.exists() or not tp.is_file():
-                                result["error"] = f"locked template missing: {tp}"
-                                self.finished.emit(result)
+                                res["error"] = f"locked template missing: {tp}"
+                                self.finished.emit(res)
                                 return
-                            unzip_dir = unzip_to_temp(tp)
-                            _ = list_all_files(unzip_dir)
-                            result.update({"ok": True, "path": str(tp)})
+
+                            # Import engine.reader here (during splash) so we can unzip before the UI shows.
+                            from engine.reader import unzip_to_temp, list_all_files
+
+                            state = unzip_to_temp(tp)
+                            files = list_all_files(state.bb_root)
+
+                            res.update(
+                                {
+                                    "ok": True,
+                                    "path": str(tp),
+                                    "reader_state": state,  # pass through to ui_main.py to reuse
+                                    "raw_files": files,
+                                    "raw_count": len(files),
+                                }
+                            )
                         except Exception as e:
-                            result["error"] = str(e)
-                        self.finished.emit(result)
+                            res["error"] = str(e)
+
+                        self.finished.emit(res)
 
                 app = QApplication.instance()
                 if app is not None:
-                    app.setProperty("ppc_startup_messages", ["Startup: checking locked template during splash..."])
+                    # Seed a message list that ui_main will flush into the Log once it exists.
+                    app.setProperty("ppc_startup_messages", ["Startup: reading saved preferences..."])
+
                     worker = _PreloadTemplateWorker()
                     thread = QThread()
                     worker.moveToThread(thread)
+
                     thread.started.connect(worker.run)
+
                     def _on_preload_done(res: dict) -> None:
                         try:
-                            # store for ui_main to consume once log exists
+                            # Store full result for ui_main.py to consume.
                             app.setProperty("ppc_preloaded_template", res)
-                            msgs = app.property("ppc_startup_messages") or []
+
+                            msgs = list(app.property("ppc_startup_messages") or [])
+                            prefs = res.get("prefs") or {}
+
+                            # Preference summary
+                            try:
+                                msgs.append(f"Startup: theme_mode={prefs.get('theme_mode', 'system')}")
+                                lt = (prefs.get("locked_template_path") or "").strip()
+                                lo = (prefs.get("locked_output_dir") or "").strip()
+                                msgs.append(f"Startup: locked_template_path={'(none)' if not lt else lt}")
+                                msgs.append(f"Startup: locked_output_dir={'(none)' if not lo else lo}")
+                            except Exception:
+                                pass
+
+                            # Template preload status
                             if res.get("skipped"):
                                 msgs.append("Startup: locked template preload skipped (no locked template set).")
                             elif res.get("ok"):
-                                msgs.append("Startup: locked template preloaded during splash.")
+                                msgs.append(
+                                    f"Startup: locked template unzipped during splash (files: {res.get('raw_count', 0)})."
+                                )
                             else:
                                 msgs.append(f"Startup: locked template preload failed ({res.get('error','unknown error')}).")
+
                             app.setProperty("ppc_startup_messages", msgs)
                         finally:
                             try:
                                 thread.quit()
-                                thread.wait(2000)
                             except Exception:
                                 pass
+
                     worker.finished.connect(_on_preload_done)
                     thread.start()
             except Exception:
