@@ -7,6 +7,10 @@ import random
 from pathlib import Path
 
 
+
+APP_ORG = "Krowsingre"
+APP_NAME = "PPC Converter"
+
 def _is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
 
@@ -93,6 +97,20 @@ def main() -> int:
     from PySide6.QtCore import Qt, QTimer, QRectF, QEvent
 
     app = QApplication(sys.argv)
+
+    # App identity (helps Alt+Tab/taskbar label on Windows)
+    app.setOrganizationName(APP_ORG)
+    app.setApplicationName(APP_NAME)
+    try:
+        app.setApplicationDisplayName(APP_NAME)
+    except Exception:
+        pass
+    try:
+        # Windows taskbar grouping/labeling
+        import ctypes  # type: ignore
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Krowsingre.PPCConverter")
+    except Exception:
+        pass
 
     # App icon (for window/taskbar)
     ico_path = _resource_path(base, "assets/ppc.ico")
@@ -201,6 +219,67 @@ def main() -> int:
 
             splash = SpinningSplash(pix)
             splash.show()
+            # Preload the locked template during the splash screen, if configured.
+            # This runs in a background thread and reports status to the main window log after launch.
+            try:
+                from PySide6.QtCore import QObject, Signal, QThread, QSettings
+                from PySide6.QtWidgets import QApplication
+                from pathlib import Path
+                from out_reader import unzip_to_temp, list_all_files
+
+                class _PreloadTemplateWorker(QObject):
+                    finished = Signal(dict)
+                    def run(self) -> None:
+                        result: dict = {"ok": False}
+                        try:
+                            settings = QSettings(APP_ORG, APP_NAME)
+                            locked = (settings.value("prefs/locked_template_path", "") or "").strip()
+                            if not locked:
+                                result["skipped"] = True
+                                self.finished.emit(result)
+                                return
+                            tp = Path(locked)
+                            if not tp.exists() or not tp.is_file():
+                                result["error"] = f"locked template missing: {tp}"
+                                self.finished.emit(result)
+                                return
+                            unzip_dir = unzip_to_temp(tp)
+                            _ = list_all_files(unzip_dir)
+                            result.update({"ok": True, "path": str(tp)})
+                        except Exception as e:
+                            result["error"] = str(e)
+                        self.finished.emit(result)
+
+                app = QApplication.instance()
+                if app is not None:
+                    app.setProperty("ppc_startup_messages", ["Startup: checking locked template during splash..."])
+                    worker = _PreloadTemplateWorker()
+                    thread = QThread()
+                    worker.moveToThread(thread)
+                    thread.started.connect(worker.run)
+                    def _on_preload_done(res: dict) -> None:
+                        try:
+                            # store for ui_main to consume once log exists
+                            app.setProperty("ppc_preloaded_template", res)
+                            msgs = app.property("ppc_startup_messages") or []
+                            if res.get("skipped"):
+                                msgs.append("Startup: locked template preload skipped (no locked template set).")
+                            elif res.get("ok"):
+                                msgs.append("Startup: locked template preloaded during splash.")
+                            else:
+                                msgs.append(f"Startup: locked template preload failed ({res.get('error','unknown error')}).")
+                            app.setProperty("ppc_startup_messages", msgs)
+                        finally:
+                            try:
+                                thread.quit()
+                                thread.wait(2000)
+                            except Exception:
+                                pass
+                    worker.finished.connect(_on_preload_done)
+                    thread.start()
+            except Exception:
+                # Never break startup if preload fails.
+                pass
             app.processEvents()
 
     # ---- Tabbed host window (enables Windows → Navigation → New Tab) ----
@@ -214,6 +293,7 @@ def main() -> int:
         """
         def __init__(self):
             super().__init__()
+            self.setWindowTitle(APP_NAME)
             self._single: "MainWindow|None" = None
             self._mdi: "QMdiArea|None" = None
 
@@ -389,6 +469,10 @@ def main() -> int:
     def show_main_window() -> None:
         _append_startup_log(logp, "PPC: creating TabHost/MainWindow")
         host = TabHost()
+        try:
+            host.setWindowTitle(APP_NAME)
+        except Exception:
+            pass
         host.resize(1100, 700)
         host.show()
         holder["host"] = host
