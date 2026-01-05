@@ -386,6 +386,7 @@ def convert_bbraw_with_poptem(
     pop_dir = work_dir / "pop"
     out_dir = work_dir / "out"
 
+    success = False
     try:
         logger(f"Unzipping BB: {bb_imscc}")
         unzip_to_dir(bb_imscc, bb_dir)
@@ -624,7 +625,28 @@ def convert_bbraw_with_poptem(
 
         # Immediately read the output cartridge so caller can remap resources
         out_model = read_cartridge(out_imscc, logger=logger)
+
+        # IMPORTANT:
+        # Do NOT delete the conversion work_dir here.
+        # The UI may still need access to the unpacked folders (bb/, pop/, out/) for
+        # follow-on reads and diagnostics. The UI should call `cleanup_work_dir()` on
+        # the returned model once it is finished.
+        def _cleanup_work_dir() -> None:
+            try:
+                shutil.rmtree(work_dir, ignore_errors=True)
+            except Exception:
+                pass
+
+        # Attach a callable cleanup hook for the UI.
+        # (CartridgeModel is a dataclass without slots, so dynamic attrs are OK.)
+        setattr(out_model, "work_dir", work_dir)
+        setattr(out_model, "cleanup_work_dir", _cleanup_work_dir)
+
+        success = True
         return out_model
 
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        # If the conversion failed, we clean up immediately.
+        # If it succeeded, the UI will call out_model.cleanup_work_dir() when ready.
+        if not success:
+            shutil.rmtree(work_dir, ignore_errors=True)

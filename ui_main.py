@@ -79,6 +79,13 @@ class Preferences:
     locked_output_dir: str = ""
     auto_apply_locked_template: bool = False
 
+    # Prompts / review UX
+    prompt_duplicate_review: bool = True
+    prompt_org_suggestions: bool = True
+
+    # Persisted user decisions for duplicate detection (JSON string; list/dict schema handled by engine)
+    duplicate_ignore_rules_json: str = "[]"
+
     # Output options
     auto_subfolder_per_conversion: bool = True
     output_naming_mode: str = "from_input"  # "from_input" or "fixed"
@@ -175,6 +182,17 @@ class PreferencesDialog(QDialog):
             self.dev_mode_cb.setChecked(False)
         self.dev_mode_cb.stateChanged.connect(self._mark_dirty)
         layout.addRow(self.dev_mode_cb)
+
+        # Prompts / review UX
+        self.prompt_dupes_cb = QCheckBox("Prompt to review potential duplicate resources")
+        self.prompt_dupes_cb.setChecked(bool(getattr(self._initial_prefs, "prompt_duplicate_review", True)))
+        self.prompt_dupes_cb.toggled.connect(self._mark_dirty)
+        layout.addRow(self.prompt_dupes_cb)
+
+        self.prompt_org_cb = QCheckBox("Prompt to review organization placement suggestions")
+        self.prompt_org_cb.setChecked(bool(getattr(self._initial_prefs, "prompt_org_suggestions", True)))
+        self.prompt_org_cb.toggled.connect(self._mark_dirty)
+        layout.addRow(self.prompt_org_cb)
 
 
         # Buttons: OK / Cancel / Apply
@@ -281,6 +299,22 @@ class PreferencesDialog(QDialog):
         except Exception:
             pass
 
+        # Reset prompt toggles (defaults)
+        try:
+            self.prompt_dupes_cb.setChecked(True)
+        except Exception:
+            pass
+        try:
+            self.prompt_org_cb.setChecked(True)
+        except Exception:
+            pass
+
+        # Clear persisted duplicate ignore rules for this app profile
+        try:
+            setattr(self._initial_prefs, "duplicate_ignore_rules_json", "[]")
+        except Exception:
+            pass
+
 
         # Apply immediately (keeps dialog open)
         self._emit_applied()
@@ -303,6 +337,14 @@ class PreferencesDialog(QDialog):
             theme_mode=t,
             locked_template_path=self.template_edit.text().strip(),
             locked_output_dir=self.output_dir_edit.text().strip(),
+
+            # Prompts / review UX
+            prompt_duplicate_review=self.prompt_dupes_cb.isChecked(),
+            prompt_org_suggestions=self.prompt_org_cb.isChecked(),
+
+            # Duplicate ignore rules (persisted)
+            duplicate_ignore_rules_json=str(getattr(self._initial_prefs, "duplicate_ignore_rules_json", "[]")),
+
             auto_subfolder_per_conversion=self.subfolder_cb.isChecked(),
             output_naming_mode=output_naming_mode,
             fixed_output_name=fixed_name,
@@ -329,6 +371,14 @@ def load_preferences() -> Preferences:
         theme_mode=str(s.value("prefs/theme_mode", "system")),
         locked_template_path=str(s.value("prefs/locked_template_path", "")),
         locked_output_dir=str(s.value("prefs/locked_output_dir", "")),
+
+        # Prompts / review UX
+        prompt_duplicate_review=bool(int(str(s.value("prefs/prompt_duplicate_review", "1")))),
+        prompt_org_suggestions=bool(int(str(s.value("prefs/prompt_org_suggestions", "1")))),
+
+        # Duplicate ignore rules (persisted)
+        duplicate_ignore_rules_json=str(s.value("prefs/duplicate_ignore_rules_json", "[]")),
+
         auto_subfolder_per_conversion=bool(int(str(s.value("prefs/auto_subfolder_per_conversion", "1")))),
         output_naming_mode=str(s.value("prefs/output_naming_mode", "from_input")),
         fixed_output_name=str(s.value("prefs/fixed_output_name", "converted.imscc")),
@@ -341,6 +391,12 @@ def save_preferences(p: Preferences) -> None:
     s.setValue("prefs/theme_mode", p.theme_mode)
     s.setValue("prefs/locked_template_path", p.locked_template_path)
     s.setValue("prefs/locked_output_dir", p.locked_output_dir)
+    # Prompts / review UX
+    s.setValue("prefs/prompt_duplicate_review", "1" if getattr(p, "prompt_duplicate_review", True) else "0")
+    s.setValue("prefs/prompt_org_suggestions", "1" if getattr(p, "prompt_org_suggestions", True) else "0")
+
+    # Duplicate ignore rules (persisted)
+    s.setValue("prefs/duplicate_ignore_rules_json", getattr(p, "duplicate_ignore_rules_json", "[]"))
     s.setValue("prefs/auto_subfolder_per_conversion", "1" if p.auto_subfolder_per_conversion else "0")
     s.setValue("prefs/output_naming_mode", p.output_naming_mode)
     s.setValue("prefs/fixed_output_name", p.fixed_output_name)
@@ -622,7 +678,7 @@ class Worker(QObject):
             def logger(msg: str):
                 self.log.emit(msg)
 
-            convert_bb_to_populi(
+            out_model = convert_bb_to_populi(
                 bb_cartridge=self.bb_cartridge,
                 pop_template=self.pop_template,
                 out_imscc=self.out_path,
@@ -630,7 +686,6 @@ class Worker(QObject):
                 logger=logger,
             )
 
-            out_model = read_cartridge(self.out_path, logger=logger)
             self.done_model.emit(out_model)
             self.done.emit(str(self.out_path))
         except Exception:
@@ -3740,6 +3795,14 @@ class MainWindow(QMainWindow):
         except Exception:
             tb = traceback.format_exc()
             self.log.appendPlainText("\nERROR while reading output:\n" + tb)
+        finally:
+            # Signal to the engine that the UI is done with the conversion workspace.
+            try:
+                cleanup_fn = getattr(self.out_model, "cleanup_work_dir", None)
+                if callable(cleanup_fn):
+                    cleanup_fn()
+            except Exception:
+                pass
 
         self._set_main_controls_enabled(True)
         QMessageBox.information(self, "Conversion complete", f"Created:\n{p}")
