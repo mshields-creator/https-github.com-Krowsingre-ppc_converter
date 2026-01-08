@@ -15,7 +15,7 @@ import uuid
 @dataclass
 class ReaderState:
     temp_dir: Path
-    bb_root: Path
+    lms_root: Path
     manifest_path: Path | None
     manifest_tree: ET.ElementTree | None
 
@@ -87,7 +87,7 @@ def unzip_to_temp(imscc: Path) -> ReaderState:
 
     return ReaderState(
         temp_dir=tmp,
-        bb_root=tmp,
+        lms_root=tmp,
         manifest_path=manifest if manifest.is_file() else None,
         manifest_tree=tree,
     )
