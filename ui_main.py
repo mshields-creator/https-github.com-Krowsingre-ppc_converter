@@ -21,6 +21,7 @@ import xml.etree.ElementTree as ET
 from PySide6.QtCore import QObject, QThread, Signal, Qt, QUrl, QSettings, QTimer, QProcess
 from PySide6.QtGui import (
     QAction,
+    QActionGroup,
     QColor,
     QDesktopServices,
     QImageReader,
@@ -76,7 +77,7 @@ GITHUB_URL = "https://github.com/Krowsingre/ppcs-converter"
 class Preferences:
     theme_mode: str = "system"
     locked_template_path: str = ""
-    locked_output_dir: str = ""
+    locked_converted_dir: str = ""
     auto_apply_locked_template: bool = False
 
     # Prompts / review UX
@@ -86,10 +87,10 @@ class Preferences:
     # Persisted user decisions for duplicate detection (JSON string; list/dict schema handled by engine)
     duplicate_ignore_rules_json: str = "[]"
 
-    # Output options
+    # Converted options
     auto_subfolder_per_conversion: bool = True
-    output_naming_mode: str = "from_input"  # "from_input" or "fixed"
-    fixed_output_name: str = "converted.imscc"
+    converted_naming_mode: str = "from_input"  # "from_input" or "fixed"
+    fixed_converted_name: str = "converted.imscc"
     dev_mode: bool = False
 
 
@@ -114,7 +115,7 @@ class PreferencesDialog(QDialog):
             self.theme_combo.setCurrentText("Light")
         else:
             self.theme_combo.setCurrentText("System")
-        layout.addRow("Theme:", self.theme_combo)        # Locked template + output dir (with Browse/Clear)
+        layout.addRow("Theme:", self.theme_combo)        # Locked template + Converted dir (with Browse/Clear)
         self.template_edit = QLineEdit(self._initial_prefs.locked_template_path)
         self.template_edit.setMinimumWidth(520)
         self.template_edit.setReadOnly(True)
@@ -130,27 +131,27 @@ class PreferencesDialog(QDialog):
         tmpl_row_l.addWidget(self.template_clear_btn)
         layout.addRow("Locked Populi template (optional):", tmpl_row)
 
-        self.output_dir_edit = QLineEdit(self._initial_prefs.locked_output_dir)
-        self.output_dir_edit.setReadOnly(True)
+        self.converted_dir_edit = QLineEdit(self._initial_prefs.locked_converted_dir)
+        self.converted_dir_edit.setReadOnly(True)
         out_row = QWidget()
         out_row_l = QHBoxLayout(out_row)
         out_row_l.setContentsMargins(0, 0, 0, 0)
-        self.output_dir_browse_btn = QPushButton("Browse...")
-        self.output_dir_browse_btn.clicked.connect(self._browse_locked_output_folder)
-        self.output_dir_clear_btn = QPushButton("Clear")
-        self.output_dir_clear_btn.clicked.connect(self._clear_locked_output_folder)
-        out_row_l.addWidget(self.output_dir_edit, 1)
-        out_row_l.addWidget(self.output_dir_browse_btn)
-        out_row_l.addWidget(self.output_dir_clear_btn)
-        layout.addRow("Locked output folder (optional):", out_row)
+        self.converted_dir_browse_btn = QPushButton("Browse...")
+        self.converted_dir_browse_btn.clicked.connect(self._browse_locked_converted_folder)
+        self.converted_dir_clear_btn = QPushButton("Clear")
+        self.converted_dir_clear_btn.clicked.connect(self._clear_locked_converted_folder)
+        out_row_l.addWidget(self.converted_dir_edit, 1)
+        out_row_l.addWidget(self.converted_dir_browse_btn)
+        out_row_l.addWidget(self.converted_dir_clear_btn)
+        layout.addRow("Locked Converted folder (optional):", out_row)
 
         # Auto subfolder per conversion
         self.subfolder_cb = QCheckBox("Automatically create a subfolder for each conversion")
         self.subfolder_cb.setChecked(bool(self._initial_prefs.auto_subfolder_per_conversion))
         layout.addRow(self.subfolder_cb)
 
-        # Output naming
-        naming_box = QGroupBox("Output naming")
+        # Converted naming
+        naming_box = QGroupBox("Converted naming")
         naming_layout = QFormLayout(naming_box)
 
         self.rb_name_from_input = QRadioButton("Name from input: cnvrt_<inputfilename>.imscc")
@@ -160,12 +161,12 @@ class PreferencesDialog(QDialog):
         self.name_group.addButton(self.rb_name_from_input)
         self.name_group.addButton(self.rb_name_fixed)
 
-        if self._initial_prefs.output_naming_mode == "fixed":
+        if self._initial_prefs.converted_naming_mode == "fixed":
             self.rb_name_fixed.setChecked(True)
         else:
             self.rb_name_from_input.setChecked(True)
 
-        self.fixed_name_edit = QLineEdit(self._initial_prefs.fixed_output_name or "converted.imscc")
+        self.fixed_name_edit = QLineEdit(self._initial_prefs.fixed_converted_name or "converted.imscc")
         self.fixed_name_edit.setEnabled(self.rb_name_fixed.isChecked())
         self.rb_name_fixed.toggled.connect(lambda checked: self.fixed_name_edit.setEnabled(checked))
 
@@ -209,7 +210,7 @@ class PreferencesDialog(QDialog):
         # enable Apply when anything changes
         self.theme_combo.currentIndexChanged.connect(self._mark_dirty)
         self.template_edit.textChanged.connect(self._mark_dirty)
-        self.output_dir_edit.textChanged.connect(self._mark_dirty)
+        self.converted_dir_edit.textChanged.connect(self._mark_dirty)
         self.subfolder_cb.toggled.connect(self._mark_dirty)
 
         self.rb_name_from_input.toggled.connect(self._mark_dirty)
@@ -239,10 +240,10 @@ class PreferencesDialog(QDialog):
             self.template_edit.setText(p)
             self._mark_dirty()
 
-    def _browse_locked_output_folder(self) -> None:
+    def _browse_locked_converted_folder(self) -> None:
         start_dir = ""
         try:
-            cur = (self.output_dir_edit.text() or "").strip()
+            cur = (self.converted_dir_edit.text() or "").strip()
             if cur:
                 start_dir = cur
         except Exception:
@@ -250,11 +251,11 @@ class PreferencesDialog(QDialog):
 
         p = QFileDialog.getExistingDirectory(
             self,
-            "Select Default Output Folder",
+            "Select Default Converted Folder",
             start_dir,
         )
         if p:
-            self.output_dir_edit.setText(p)
+            self.converted_dir_edit.setText(p)
             self._mark_dirty()
 
     def _clear_locked_template(self) -> None:
@@ -262,9 +263,9 @@ class PreferencesDialog(QDialog):
             self.template_edit.clear()
             self._mark_dirty()
 
-    def _clear_locked_output_folder(self) -> None:
-        if self.output_dir_edit.text().strip():
-            self.output_dir_edit.clear()
+    def _clear_locked_converted_folder(self) -> None:
+        if self.converted_dir_edit.text().strip():
+            self.converted_dir_edit.clear()
             self._mark_dirty()
 
     def _on_clear_preferences_clicked(self) -> None:
@@ -287,7 +288,7 @@ class PreferencesDialog(QDialog):
         # Reset UI controls to defaults
         self.theme_combo.setCurrentText("System")
         self.template_edit.clear()
-        self.output_dir_edit.clear()
+        self.converted_dir_edit.clear()
         self.subfolder_cb.setChecked(True)
 
         self.rb_name_from_input.setChecked(True)
@@ -328,7 +329,7 @@ class PreferencesDialog(QDialog):
         if t not in {"system", "dark", "light"}:
             t = "system"
 
-        output_naming_mode = "fixed" if self.rb_name_fixed.isChecked() else "from_input"
+        converted_naming_mode = "fixed" if self.rb_name_fixed.isChecked() else "from_input"
         fixed_name = (self.fixed_name_edit.text() or "converted.imscc").strip()
         if not fixed_name.lower().endswith(".imscc"):
             fixed_name += ".imscc"
@@ -336,7 +337,7 @@ class PreferencesDialog(QDialog):
         return Preferences(
             theme_mode=t,
             locked_template_path=self.template_edit.text().strip(),
-            locked_output_dir=self.output_dir_edit.text().strip(),
+            locked_converted_dir=self.converted_dir_edit.text().strip(),
 
             # Prompts / review UX
             prompt_duplicate_review=self.prompt_dupes_cb.isChecked(),
@@ -346,8 +347,8 @@ class PreferencesDialog(QDialog):
             duplicate_ignore_rules_json=str(getattr(self._initial_prefs, "duplicate_ignore_rules_json", "[]")),
 
             auto_subfolder_per_conversion=self.subfolder_cb.isChecked(),
-            output_naming_mode=output_naming_mode,
-            fixed_output_name=fixed_name,
+            converted_naming_mode=converted_naming_mode,
+            fixed_converted_name=fixed_name,
             dev_mode=self.dev_mode_cb.isChecked(),
         )
 
@@ -370,7 +371,7 @@ def load_preferences() -> Preferences:
     return Preferences(
         theme_mode=str(s.value("prefs/theme_mode", "system")),
         locked_template_path=str(s.value("prefs/locked_template_path", "")),
-        locked_output_dir=str(s.value("prefs/locked_output_dir", "")),
+        locked_converted_dir=str(s.value("prefs/locked_converted_dir", "")),
 
         # Prompts / review UX
         prompt_duplicate_review=bool(int(str(s.value("prefs/prompt_duplicate_review", "1")))),
@@ -380,8 +381,8 @@ def load_preferences() -> Preferences:
         duplicate_ignore_rules_json=str(s.value("prefs/duplicate_ignore_rules_json", "[]")),
 
         auto_subfolder_per_conversion=bool(int(str(s.value("prefs/auto_subfolder_per_conversion", "1")))),
-        output_naming_mode=str(s.value("prefs/output_naming_mode", "from_input")),
-        fixed_output_name=str(s.value("prefs/fixed_output_name", "converted.imscc")),
+        converted_naming_mode=str(s.value("prefs/converted_naming_mode", "from_input")),
+        fixed_converted_name=str(s.value("prefs/fixed_converted_name", "converted.imscc")),
         dev_mode=bool(int(str(s.value("prefs/dev_mode", "0")))),
     )
 
@@ -390,7 +391,7 @@ def save_preferences(p: Preferences) -> None:
     s = QSettings(APP_ORG, APP_NAME)
     s.setValue("prefs/theme_mode", p.theme_mode)
     s.setValue("prefs/locked_template_path", p.locked_template_path)
-    s.setValue("prefs/locked_output_dir", p.locked_output_dir)
+    s.setValue("prefs/locked_converted_dir", p.locked_converted_dir)
     # Prompts / review UX
     s.setValue("prefs/prompt_duplicate_review", "1" if getattr(p, "prompt_duplicate_review", True) else "0")
     s.setValue("prefs/prompt_org_suggestions", "1" if getattr(p, "prompt_org_suggestions", True) else "0")
@@ -398,8 +399,8 @@ def save_preferences(p: Preferences) -> None:
     # Duplicate ignore rules (persisted)
     s.setValue("prefs/duplicate_ignore_rules_json", getattr(p, "duplicate_ignore_rules_json", "[]"))
     s.setValue("prefs/auto_subfolder_per_conversion", "1" if p.auto_subfolder_per_conversion else "0")
-    s.setValue("prefs/output_naming_mode", p.output_naming_mode)
-    s.setValue("prefs/fixed_output_name", p.fixed_output_name)
+    s.setValue("prefs/converted_naming_mode", p.converted_naming_mode)
+    s.setValue("prefs/fixed_converted_name", p.fixed_converted_name)
     s.setValue("prefs/dev_mode", "1" if getattr(p, "dev_mode", False) else "0")
 def apply_theme(app: QApplication, mode: str) -> None:
     # Always clear styles first so previous theme styles don't leak
@@ -634,7 +635,12 @@ except Exception:
     _HAS_DOCX = False
 
 
-from engine.pipeline import convert_bb_to_populi
+from engine.pipeline import (
+    convert_lms_to_populi,
+    get_default_populi_template_path,
+    stored_default_template_path,
+    update_stored_default_template,
+)
 from engine.preview import build_preview, PreviewItem
 from engine.reader import (
     cleanup_reader_state,
@@ -649,7 +655,7 @@ from engine.cartridge_reader import read_cartridge, CartridgeModel
 
 @dataclass
 class MoveAction:
-    bb_ids: list[str]
+    lms_ids: list[str]
     before: dict[str, dict]
     after: dict[str, dict]
 
@@ -662,13 +668,13 @@ class Worker(QObject):
 
     def __init__(
         self,
-        bb_cartridge: Path,
+        lms_cartridge: Path,
         pop_template: Path,
         out_path: Path,
         overrides_path: Path | None,
     ):
         super().__init__()
-        self.bb_cartridge = bb_cartridge
+        self.lms_cartridge = lms_cartridge
         self.pop_template = pop_template
         self.out_path = out_path
         self.overrides_path = overrides_path
@@ -678,8 +684,8 @@ class Worker(QObject):
             def logger(msg: str):
                 self.log.emit(msg)
 
-            out_model = convert_bb_to_populi(
-                bb_cartridge=self.bb_cartridge,
+            out_model = convert_lms_to_populi(
+                lms_cartridge=self.lms_cartridge,
                 pop_template=self.pop_template,
                 out_imscc=self.out_path,
                 overrides_path=self.overrides_path,
@@ -770,26 +776,35 @@ class _LogRouter:
             return
         msg = str(text)
 
+        def _append(edit: QPlainTextEdit, payload: str) -> None:
+            # Insert a literal blank line between entries (but not before the first entry).
+            try:
+                if edit.toPlainText().strip():
+                    edit.appendPlainText("")
+            except Exception:
+                pass
+            edit.appendPlainText(payload)
+
         if source:
             src = source.strip().lower()
             if src.startswith("start"):
-                self.startup_edit.appendPlainText(msg)
+                _append(self.startup_edit, msg)
                 return
             if src.startswith("error"):
-                self.errors_edit.appendPlainText(msg)
+                _append(self.errors_edit, msg)
                 return
-            self.runtime_edit.appendPlainText(msg)
+            _append(self.runtime_edit, msg)
             return
 
         upper = msg.upper()
         if "TRACEBACK" in upper or "EXCEPTION" in upper or "\nERROR" in upper or upper.strip().startswith("ERROR"):
-            self.errors_edit.appendPlainText(msg)
+            _append(self.errors_edit, msg)
             return
 
         if self._phase == "startup":
-            self.startup_edit.appendPlainText(msg)
+            _append(self.startup_edit, msg)
         else:
-            self.runtime_edit.appendPlainText(msg)
+            _append(self.runtime_edit, msg)
 
     def clear(self) -> None:
         for e in (self.startup_edit, self.runtime_edit, self.errors_edit):
@@ -836,25 +851,17 @@ class MainWindow(QMainWindow):
         save_preferences(self.prefs)
         apply_theme(QApplication.instance(), self.prefs.theme_mode)
 
-        # Update any “locked” UI behavior right away
-        if (not self.template_path) and self.prefs.locked_template_path:
-            tp = Path(self.prefs.locked_template_path)
-            if tp.exists() and tp.is_file():
-                self.template_path = tp
-                self.template_edit.setText(str(tp))
-                self._load_template_into_reader()
-            else:
-                self._show_nonmodal_warning(
-                    "Locked template not found",
-                    "Your saved Populi template path no longer exists."f"Saved path:{tp}"
-                    "Open Preferences to choose a new template, or Clear the locked template setting.",
-                )
-                self._load_template_into_reader()
+        # Template selection is managed via the Template menu (stored default in app data
+        # with optional session override). Preferences no longer auto-apply a locked template.
+        try:
+            self._refresh_template_ui()
+        except Exception:
+            pass
 
-        if self.prefs.locked_output_dir:
-            d = Path(self.prefs.locked_output_dir)
+        if self.prefs.locked_converted_dir:
+            d = Path(self.prefs.locked_converted_dir)
             if d.exists() and d.is_dir():
-                self.last_output_dir = d
+                self.last_converted_dir = d
 
         # Apply dev-mode related UI (menu visibility + log tab enforcement)
         try:
@@ -864,23 +871,23 @@ class MainWindow(QMainWindow):
 
         self.log.appendPlainText("Preferences applied.\n")
 
-    def relocate_selected_output_file(self) -> None:
+    def relocate_selected_converted_file(self) -> None:
         mode = self.view_mode.currentText().strip()
-        if mode != "Unzipped view (Output raw)":
+        if mode != "Unzipped view (Converted raw)":
             QMessageBox.information(
                 self,
                 "Not available",
-                "Switch to 'Unzipped view (Output raw)' to relocate output files.",
+                "Switch to 'Unzipped view (Converted raw)' to relocate Converted files.",
             )
             return
 
         if self.out_reader_state is None or self.out_path_last is None:
-            QMessageBox.warning(self, "No output loaded", "Load an output cartridge first.")
+            QMessageBox.warning(self, "No Converted loaded", "Load an Converted cartridge first.")
             return
 
         items = self.raw_list.selectedItems()
         if not items:
-            QMessageBox.information(self, "No selection", "Select a file in the Output raw list first.")
+            QMessageBox.information(self, "No selection", "Select a file in the Converted raw list first.")
             return
 
         path_str = items[0].data(Qt.UserRole)
@@ -893,16 +900,16 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Missing file", f"Selected file not found:\n{src_abs}")
             return
 
-        out_root = self.out_reader_state.bb_root
+        out_root = self.out_reader_state.lms_root
         try:
             old_rel = src_abs.relative_to(out_root).as_posix()
         except Exception:
-            QMessageBox.warning(self, "Invalid selection", "Selected file is not inside the unzipped output root.")
+            QMessageBox.warning(self, "Invalid selection", "Selected file is not inside the unzipped Converted root.")
             return
 
         dest_dir = QFileDialog.getExistingDirectory(
             self,
-            "Choose destination folder (inside output)",
+            "Choose destination folder (inside Converted)",
             str(src_abs.parent),
         )
         if not dest_dir:
@@ -915,8 +922,8 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(
                 self,
                 "Invalid destination",
-                "Destination must be inside the unzipped output folder.\n\n"
-                f"Output root:\n{out_root}\n\n"
+                "Destination must be inside the unzipped Converted folder.\n\n"
+                f"Converted root:\n{out_root}\n\n"
                 f"Chosen destination:\n{dest_dir_abs}",
             )
             return
@@ -949,16 +956,16 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Relocate failed", "Could not move the file. See log for details.")
             return
 
-        self.log.appendPlainText(f"\nRelocated output file:\n  from: {old_rel}\n  to:   {new_rel}\n")
+        self.log.appendPlainText(f"\nRelocated Converted file:\n  from: {old_rel}\n  to:   {new_rel}\n")
 
         try:
-            self._update_output_manifest_paths(out_root, old_rel, new_rel)
+            self._update_converted_manifest_paths(out_root, old_rel, new_rel)
         except Exception:
             tb = traceback.format_exc()
             self.log.appendPlainText("\nERROR updating imsmanifest.xml:\n" + tb)
 
         try:
-            self._rewrite_output_references(out_root, old_rel, new_rel)
+            self._rewrite_converted_references(out_root, old_rel, new_rel)
         except Exception:
             tb = traceback.format_exc()
             self.log.appendPlainText("\nERROR rewriting references:\n" + tb)
@@ -967,17 +974,17 @@ class MainWindow(QMainWindow):
             self._rezip_folder_to_imscc(out_root, self.out_path_last)
         except Exception:
             tb = traceback.format_exc()
-            self.log.appendPlainText("\nERROR rezipping output:\n" + tb)
+            self.log.appendPlainText("\nERROR rezipping Converted:\n" + tb)
             QMessageBox.critical(self, "Rezip failed", "The file move happened, but re-zip failed. See log for details.")
             return
 
         try:
-            self.load_output_cartridge(self.out_path_last, out_model=self.out_model)
-            self.view_mode.setCurrentText("Unzipped view (Output raw)")
+            self.load_converted_cartridge(self.out_path_last, out_model=self.out_model)
+            self.view_mode.setCurrentText("Unzipped view (Converted raw)")
             self.render_current_view()
         except Exception:
             tb = traceback.format_exc()
-            self.log.appendPlainText("\nERROR reloading output:\n" + tb)
+            self.log.appendPlainText("\nERROR reloading Converted:\n" + tb)
 
         QMessageBox.information(
             self,
@@ -986,10 +993,10 @@ class MainWindow(QMainWindow):
             f"Old path:\n{old_rel}\n\nNew path:\n{new_rel}",
         )
 
-    def _update_output_manifest_paths(self, out_root: Path, old_rel: str, new_rel: str) -> None:
+    def _update_converted_manifest_paths(self, out_root: Path, old_rel: str, new_rel: str) -> None:
         manifest_path = out_root / "imsmanifest.xml"
         if not manifest_path.exists():
-            self.log.appendPlainText("Warning: imsmanifest.xml not found in output root, cannot update manifest paths. \n")
+            self.log.appendPlainText("Warning: imsmanifest.xml not found in Converted root, cannot update manifest paths. \n")
             return
 
         raw = manifest_path.read_text(encoding="utf-8", errors="replace")
@@ -1019,7 +1026,7 @@ class MainWindow(QMainWindow):
         else:
             self.log.appendPlainText("imsmanifest.xml: no exact href matches found to update. \n")
 
-    def _rewrite_output_references(self, out_root: Path, old_rel: str, new_rel: str) -> None:
+    def _rewrite_converted_references(self, out_root: Path, old_rel: str, new_rel: str) -> None:
         exts = {".html", ".htm", ".xhtml", ".xml", ".txt", ".json", ".csv"}
         changed_files = 0
         changed_hits = 0
@@ -1073,7 +1080,7 @@ class MainWindow(QMainWindow):
                 pass
         tmp_path.replace(out_imscc_path)
 
-        self.log.appendPlainText(f"Repacked output cartridge:\n{out_imscc_path}")
+        self.log.appendPlainText(f"Repacked Converted cartridge:\n{out_imscc_path}")
 
     def _indent_etree(self, elem: ET.Element, level: int = 0) -> None:
         i = "\n" + level * "  "
@@ -1109,6 +1116,37 @@ class MainWindow(QMainWindow):
         act_exit.triggered.connect(self.close)
         file_menu.addAction(act_exit)
 
+        # -------- Template --------
+        template_menu = menubar.addMenu("Template")
+
+        self.act_tmpl_use_default = QAction("Use Default Template", self)
+        self.act_tmpl_use_default.setCheckable(True)
+        self.act_tmpl_use_default.triggered.connect(self.use_default_template)
+
+        self.act_tmpl_use_alternate = QAction("Use Alternate Template for This Session...", self)
+        self.act_tmpl_use_alternate.setCheckable(True)
+        self.act_tmpl_use_alternate.triggered.connect(self.choose_alternate_template_for_session)
+
+        self._tmpl_group = QActionGroup(self)
+        self._tmpl_group.setExclusive(True)
+        self._tmpl_group.addAction(self.act_tmpl_use_default)
+        self._tmpl_group.addAction(self.act_tmpl_use_alternate)
+
+        template_menu.addAction(self.act_tmpl_use_default)
+        template_menu.addAction(self.act_tmpl_use_alternate)
+
+        template_menu.addSeparator()
+
+        act_update_default = QAction("Update Stored Default Template...", self)
+        act_update_default.triggered.connect(self.update_stored_default_template_via_dialog)
+        template_menu.addAction(act_update_default)
+
+        template_menu.addSeparator()
+
+        act_open_folder = QAction("Open Template Folder", self)
+        act_open_folder.triggered.connect(self.open_template_folder)
+        template_menu.addAction(act_open_folder)
+
         # -------- Tools --------
         tools_menu = menubar.addMenu("Tools")
 
@@ -1131,12 +1169,12 @@ class MainWindow(QMainWindow):
 
         tools_menu.addSeparator()
 
-        act_read_output = QAction("Read .imscc (Output)", self)
-        act_read_output.triggered.connect(self.choose_and_read_output)
-        tools_menu.addAction(act_read_output)
+        act_read_converted = QAction("Read .imscc (Converted)", self)
+        act_read_converted.triggered.connect(self.choose_and_read_converted)
+        tools_menu.addAction(act_read_converted)
 
-        act_manifest_audit = QAction("Audit Manifest (Output)", self)
-        act_manifest_audit.triggered.connect(self.manifest_audit_output)
+        act_manifest_audit = QAction("Audit Manifest (Converted)", self)
+        act_manifest_audit.triggered.connect(self.manifest_audit_converted)
         tools_menu.addAction(act_manifest_audit)
 
         # -------- Windows --------
@@ -1215,15 +1253,14 @@ class MainWindow(QMainWindow):
     def show_about(self) -> None:
         text = (
             f"{APP_NAME}\n\n"
-            "Converts Blackboard-exported cartridges into a Populi-friendly cartridge that mirrors a prepared Populi template.\n\n"
+            "Converts exported Learning Management System (LMS) cartridges into a Populi-friendly cartridge that mirror prepared Populi templates.\n\n"
             "What it does:\n"
             "• Reads an input .imscc\n"
             "• Re-structures content into a Populi template layout\n"
-            "• Packages a Populi-ready .imscc output\n\n"
+            "• Packages a Populi-ready .imscc Converted\n\n"
             "What it does not do:\n"
-            "• Perfectly preserve Blackboard behaviors or UI\n"
             "• Modify anything inside Populi after import\n\n"
-            "Tip: Lock a template and output folder in Preferences for faster conversions.\n\n© 2025 Krowsingre Publishing LLC"
+            "Tip: Lock a template and Converted folder in Preferences for faster conversions.\n\n© 2025 Krowsingre Publishing LLC"
         )
         QMessageBox.information(self, "About PPC Converter", text)
 
@@ -1399,13 +1436,13 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "New Window failed", "See log for details.")
 
     # ---------- manifest audit ----------
-    def manifest_audit_output(self) -> None:
+    def manifest_audit_converted(self) -> None:
         if not self.out_reader_state:
-            QMessageBox.information(self, "No output loaded", "Run Conversion or read an output cartridge first.")
+            QMessageBox.information(self, "No Converted cartridge loaded", "Run Conversion or load an Converted cartridge first.")
             return
 
         state = self.out_reader_state
-        out_root = state.bb_root
+        out_root = state.lms_root
         _, href_to_id = self._manifest_maps(state)
 
         all_rel = []
@@ -1430,7 +1467,7 @@ class MainWindow(QMainWindow):
         missing_on_disk = sorted(man_set - disk_set)
 
         text = (
-            "Manifest Audit (Output)\n\n"
+            "Manifest Audit (Converted)\n\n"
             f"Unzipped root: {out_root}\n"
             f"Disk files (filtered): {len(disk_files)}\n"
             f"Manifest file hrefs (filtered): {len(manifest_files)}\n\n"
@@ -1439,7 +1476,7 @@ class MainWindow(QMainWindow):
         )
 
         dlg = QDialog(self)
-        dlg.setWindowTitle("Manifest Audit (Output)")
+        dlg.setWindowTitle("Manifest Audit (Converted)")
         dlg.resize(820, 620)
 
         v = QVBoxLayout(dlg)
@@ -1518,8 +1555,8 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Not found", f"Recent file not found:\n{p}")
             # Keep it, but allow user to clear from menu
             return
-        self.bb_path = p
-        self.bb_edit.setText(str(p))
+        self.lms_path = p
+        self.lms_edit.setText(str(p))
 
     def _refresh_recent_menu(self) -> None:
         menu = getattr(self, "recent_menu", None)
@@ -1590,10 +1627,10 @@ class MainWindow(QMainWindow):
 
         dlg.exec()
 
-    # ---------- output naming helpers ----------
-    def _suggested_output_name(self, input_path: Path) -> str:
-        if self.prefs.output_naming_mode == "fixed":
-            name = (self.prefs.fixed_output_name or "converted.imscc").strip()
+    # ---------- Converted naming helpers ----------
+    def _suggested_converted_name(self, input_path: Path) -> str:
+        if self.prefs.converted_naming_mode == "fixed":
+            name = (self.prefs.fixed_converted_name or "converted.imscc").strip()
             if not name.lower().endswith(".imscc"):
                 name += ".imscc"
             return name
@@ -1661,8 +1698,8 @@ class MainWindow(QMainWindow):
                 pass
 
     def _try_auto_build_populi(self) -> None:
-        """If BB + Template are present, automatically build Populi view and switch to it."""
-        if not self.bb_path or not self.template_path:
+        """If LMS + Template are present, automatically build Populi view and switch to it."""
+        if not self.lms_path or not self._effective_template_path():
             return
         try:
             # Build preview + move options + ensure reader states exist
@@ -1699,69 +1736,22 @@ class MainWindow(QMainWindow):
 
 
     def _startup_apply_locked_template(self) -> None:
-        """Apply the locked template on startup.
-
-        If the app preloaded/unzipped the locked template during the splash screen,
-        this method will report the preload outcome to the Log and wire the already
-        prepared template state into the UI. If no preload data exists, it falls back
-        to the normal locked-template auto-load behavior.
-        """
-        app = QApplication.instance()
-        if app is None:
-            # Unlikely, but keep it safe.
-            self._startup_auto_load_locked_template()
-            return
-
-        msgs = app.property("ppc_startup_messages")
-        preloaded = app.property("ppc_preloaded_template")
-
-        # Always flush any startup messages to the log once the UI is ready.
+        """Initialize the stored default template on startup (app data)."""
         try:
-            if msgs:
-                for line in list(msgs):
-                    try:
-                        self.log.appendPlainText(str(line).rstrip() + "\n", source="Startup")
-                    except Exception:
-                        pass
-        finally:
-            # Clear so reopening windows/tabs doesn't repeat startup messages.
+            # Ensure stored default exists and update UI/menu state.
+            self.template_path = get_default_populi_template_path()
+            self.session_template_override = None
+            self._refresh_template_ui()
+        except Exception as e:
+            self.template_path = None
+            self.session_template_override = None
             try:
-                app.setProperty("ppc_startup_messages", None)
+                self._show_nonmodal_warning(
+                    "Default template missing",
+                    f"Could not initialize the stored default template.\n\n{e}",
+                )
             except Exception:
                 pass
-
-        if preloaded and isinstance(preloaded, dict):
-            ok = bool(preloaded.get("ok"))
-            if ok:
-                # If preload succeeded, keep the preference path in the UI and
-                # ensure internal state reflects a loaded template. We do NOT redo
-                # unzip work here.
-                try:
-                    locked = (self.prefs.locked_template_path or "").strip()
-                    if locked:
-                        tp = Path(locked)
-                        self.template_path = tp
-                        self.template_edit.setText(str(tp))
-                except Exception:
-                    pass
-
-                # Optional: if your code stores unzipped template state elsewhere,
-                # you can map it here without re-unzipping. For now, we report success.
-                try:
-                    self.log("Startup: locked template preloaded during splash and ready.")
-                except Exception:
-                    pass
-                return
-
-            # Preload attempted but failed.
-            err = preloaded.get("error") or "unknown error"
-            try:
-                self.log(f"Startup: locked template preload failed ({err}).")
-            except Exception:
-                pass
-
-        # No preload data, or preload not usable: fall back to the existing flow.
-        self._startup_auto_load_locked_template()
 
 
     def _scanner_script_path(self) -> Path:
@@ -1809,9 +1799,9 @@ class MainWindow(QMainWindow):
         # Menu action handler. No UI row required.
         # We choose the best available target, then let the user override with a simple prompt.
         choices: list[tuple[str, Path | None]] = [
-            ("Blackboard export", self.bb_path),
+            ("LMS export", self.lms_path),
             ("Populi template", self.template_path),
-            ("Last output", self.out_path_last),
+            ("Last Converted", self.out_path_last),
         ]
 
         available = [(name, p) for (name, p) in choices if isinstance(p, Path) and p.exists()]
@@ -1819,7 +1809,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self,
                 "Nothing to scan",
-                "Load at least one cartridge first (Blackboard, Template, or Output).",
+                "Load at least one cartridge first (LMS Export, Populi Template, or Converted File).",
             )
             return
 
@@ -1871,41 +1861,41 @@ class MainWindow(QMainWindow):
         self._set_main_controls_enabled(True)
         QMessageBox.critical(self, "Scan failed", "See log for details.")
 
-    # ---------- output naming helpers ----------
+    # ---------- Converted naming helpers ----------
     # (rest of your file remains the same below this point, except for one fix in _set_main_controls_enabled)
 
     def _build_info_for_view(self, view_name: str) -> str:
         # ... unchanged ...
         view_name = view_name.strip()
 
-        if view_name == "Blackboard view":
-            if not self.bb_reader_state:
+        if view_name == "LMS view":
+            if not self.lms_reader_state:
                 return (
-                    "Blackboard view\n\n"
+                    "LMS view\n\n"
                     "Status: Not loaded\n"
-                    "Action: Click 'Read Blackboard'\n"
+                    "Action: Click 'Read LMS'\n"
                 )
             manifest = (
                 "present"
-                if (self.bb_reader_state.manifest_path and self.bb_reader_state.manifest_path.exists())
+                if (self.lms_reader_state.manifest_path and self.lms_reader_state.manifest_path.exists())
                 else "missing"
             )
             return (
-                "Blackboard view\n\n"
-                f"BB file: {self.bb_path}\n"
-                f"Unzipped root: {self.bb_reader_state.bb_root}\n"
+                "LMS view\n\n"
+                f"LMS file: {self.lms_path}\n"
+                f"Unzipped root: {self.lms_reader_state.lms_root}\n"
                 f"Manifest: {manifest}\n"
-                f"Manifest nodes: {len(self.bb_tree)}\n"
-                f"Raw files: {len(self.bb_raw_files)}\n"
+                f"Manifest nodes: {len(self.lms_tree)}\n"
+                f"Raw files: {len(self.lms_raw_files)}\n"
             )
 
         if view_name == "Populi view":
 
-            if (not self.bb_path) or (not self.template_path):
+            if (not self.lms_path) or (not self.template_path):
                 return (
                     "Populi view\n\n"
                     "Status: Not ready\n"
-                    "Needs: Import Blackboard and Populi cartridges (.imscc).\n"
+                    "Needs: Import LMS and Populi cartridges (.imscc).\n"
                     "Action: Use the buttons above to load the cartridges. If this persists, use Tools > Force Read .imscc (Input) or contact support.\n"
                 )
 
@@ -1918,7 +1908,7 @@ class MainWindow(QMainWindow):
 
             return (
                 "Populi view\n\n"
-                f"BB file: {self.bb_path}\n"
+                f"LMS file: {self.lms_path}\n"
                 f"Template file: {self.template_path}\n"
                 f"Weeks detected: {len(self.pop_week_numbers)}\n"
                 f"Preview items: {len(self.preview_items)}\n"
@@ -1926,20 +1916,20 @@ class MainWindow(QMainWindow):
             )
 
 
-        if view_name == "Output view":
+        if view_name == "Converted view":
             if not self.out_path_last:
                 return (
-                    "Output view\n\n"
+                    "Converted view\n\n"
                     "Status: Not available yet\n"
-                    "Action: Run Conversion or Read Output (.imscc)\n"
+                    "Action: Run Conversion or Read Converted (.imscc)\n"
                 )
 
             if not self.out_reader_state:
                 return (
-                    "Output view\n\n"
-                    f"Output file: {self.out_path_last}\n"
-                    "Status: Output not loaded\n"
-                    "Action: Read Output (.imscc)\n"
+                    "Converted view\n\n"
+                    f"Converted file: {self.out_path_last}\n"
+                    "Status: Converted not loaded\n"
+                    "Action: Read Converted (.imscc)\n"
                 )
 
             manifest = (
@@ -1955,27 +1945,27 @@ class MainWindow(QMainWindow):
                 res_count = 0
 
             return (
-                "Output view\n\n"
-                f"Output file: {self.out_path_last}\n"
-                f"Unzipped root: {self.out_reader_state.bb_root}\n"
+                "Converted view\n\n"
+                f"Converted file: {self.out_path_last}\n"
+                f"Unzipped root: {self.out_reader_state.lms_root}\n"
                 f"Manifest: {manifest}\n"
                 f"Manifest nodes: {len(self.out_tree)}\n"
                 f"Raw files: {len(self.out_raw_files)}\n"
                 f"Parsed resources: {res_count}\n"
             )
 
-        if view_name == "Unzipped view (Blackboard raw)":
-            if not self.bb_reader_state:
+        if view_name == "Unzipped view (LMS raw)":
+            if not self.lms_reader_state:
                 return (
-                    "Unzipped view (Blackboard raw)\n\n"
+                    "Unzipped view (LMS raw)\n\n"
                     "Status: Not loaded\n"
-                    "Action: Click 'Read Blackboard'\n"
+                    "Action: Click 'Read LMS'\n"
                 )
             return (
-                "Unzipped view (Blackboard raw)\n\n"
-                f"BB file: {self.bb_path}\n"
-                f"Unzipped root: {self.bb_reader_state.bb_root}\n"
-                f"Raw files: {len(self.bb_raw_files)}\n\n"
+                "Unzipped view (LMS raw)\n\n"
+                f"LMS file: {self.lms_path}\n"
+                f"Unzipped root: {self.lms_reader_state.lms_root}\n"
+                f"Raw files: {len(self.lms_raw_files)}\n\n"
                 "Tip: Select a file to preview it. Ctrl+F searches this list.\n"
             )
 
@@ -1989,22 +1979,22 @@ class MainWindow(QMainWindow):
             return (
                 "Unzipped view (Template raw)\n\n"
                 f"Template file: {self.template_path}\n"
-                f"Unzipped root: {self.template_reader_state.bb_root}\n"
+                f"Unzipped root: {self.template_reader_state.lms_root}\n"
                 f"Raw files: {len(self.template_raw_files)}\n\n"
                 "Tip: Select a file to preview it. Ctrl+F searches this list.\n"
             )
 
-        if view_name == "Unzipped view (Output raw)":
+        if view_name == "Unzipped view (Converted raw)":
             if not self.out_reader_state:
                 return (
-                    "Unzipped view (Output raw)\n\n"
+                    "Unzipped view (Converted raw)\n\n"
                     "Status: Not loaded\n"
-                    "Action: Run Conversion or Read Output (.imscc)\n"
+                    "Action: Run Conversion or Read Converted (.imscc)\n"
                 )
             return (
-                "Unzipped view (Output raw)\n\n"
-                f"Output file: {self.out_path_last}\n"
-                f"Unzipped root: {self.out_reader_state.bb_root}\n"
+                "Unzipped view (Converted raw)\n\n"
+                f"Converted file: {self.out_path_last}\n"
+                f"Unzipped root: {self.out_reader_state.lms_root}\n"
                 f"Raw files: {len(self.out_raw_files)}\n\n"
                 "Tip: Select a file to preview it. Ctrl+F searches this list.\n"
             )
@@ -2033,8 +2023,12 @@ class MainWindow(QMainWindow):
 
         self._current_preview_path: Path | None = None
 
-        self.bb_path: Path | None = None
+        self.lms_path: Path | None = None
+        # Template selection:
+        # - Stored default lives in app data (see engine.pipeline helpers)
+        # - User can override for this session only
         self.template_path: Path | None = None
+        self.session_template_override: Path | None = None
 
         self.pop_week_numbers: list[int] = []
         self.preview_items: list[PreviewItem] = []
@@ -2043,7 +2037,7 @@ class MainWindow(QMainWindow):
         self.undo_stack: list[MoveAction] = []
         self.redo_stack: list[MoveAction] = []
 
-        self.bb_reader_state: ReaderState | None = None
+        self.lms_reader_state: ReaderState | None = None
         self.template_reader_state: ReaderState | None = None
 
         self.out_reader_state: ReaderState | None = None
@@ -2052,9 +2046,9 @@ class MainWindow(QMainWindow):
         self.out_model: CartridgeModel | None = None
         self.out_path_last: Path | None = None
 
-        self.bb_raw_files: list[Path] = []
+        self.lms_raw_files: list[Path] = []
         self.template_raw_files: list[Path] = []
-        self.bb_tree: list[ManifestNode] = []
+        self.lms_tree: list[ManifestNode] = []
 
         self.thread: QThread | None = None
         self.worker: Worker | None = None
@@ -2062,17 +2056,23 @@ class MainWindow(QMainWindow):
         self.scan_thread: QThread | None = None
         self.scan_worker: ScanWorker | None = None
 
-        self.last_output_dir: Path = EXPORTS_DIR
+        self.last_converted_dir: Path = EXPORTS_DIR
 
-        if self.prefs.locked_output_dir:
-            d = Path(self.prefs.locked_output_dir)
+        if self.prefs.locked_converted_dir:
+            d = Path(self.prefs.locked_converted_dir)
             if d.exists() and d.is_dir():
-                self.last_output_dir = d
+                self.last_converted_dir = d
 
-        if self.prefs.locked_template_path:
-            tp = Path(self.prefs.locked_template_path)
-            if tp.exists() and tp.is_file():
-                self.template_path = tp
+        # Default template is always available via app-data storage.
+        # We do not require the user to pick a template at startup.
+        try:
+            self.template_path = get_default_populi_template_path()
+        except Exception as e:
+            self.template_path = None
+            self._show_nonmodal_warning(
+                "Default template missing",
+                f"Could not initialize the stored default template.\n\n{e}",
+            )
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -2109,27 +2109,25 @@ class MainWindow(QMainWindow):
         top.setVerticalSpacing(6)
         left_layout.addLayout(top)
 
-        # Row 0: Blackboard export
-        self.bb_edit = QLineEdit()
-        self.bb_edit.setMinimumWidth(520)
-        self.bb_edit.setPlaceholderText("Blackboard cartridge (.imscc)")
-        self.bb_edit.setReadOnly(True)
+        # Row 0: LMS export
+        self.lms_edit = QLineEdit()
+        self.lms_edit.setMinimumWidth(520)
+        self.lms_edit.setPlaceholderText("LMS cartridge (.imscc)")
+        self.lms_edit.setReadOnly(True)
 
-        btn_bb = QPushButton("Load Blackboard Export (.imscc)")
-        btn_bb.clicked.connect(self.choose_bb)
+        btn_lms = QPushButton("Load LMS Export (.imscc)")
+        btn_lms.clicked.connect(self.choose_lms)
 
-        top.addWidget(btn_bb, 0, 0)
-        top.addWidget(self.bb_edit, 0, 1)
-        # Row 1: Populi template
+        top.addWidget(btn_lms, 0, 0)
+        top.addWidget(self.lms_edit, 0, 1)
+        # Row 1: Template (managed by app)
         self.template_edit = QLineEdit()
         self.template_edit.setMinimumWidth(520)
         self.template_edit.setPlaceholderText("Populi template cartridge (.imscc)")
         self.template_edit.setReadOnly(True)
 
-        btn_template = QPushButton("Load Populi Template (.imscc)")
-        btn_template.clicked.connect(self.choose_template)
-
-        top.addWidget(btn_template, 1, 0)
+        lbl_template = QLabel("Template:")
+        top.addWidget(lbl_template, 1, 0)
         top.addWidget(self.template_edit, 1, 1)
         # Row 2: Run Conversion
         self.run_btn = QPushButton("Run Conversion")
@@ -2145,7 +2143,7 @@ class MainWindow(QMainWindow):
         top.setColumnMinimumWidth(1, 860)
         if self.template_path:
             self.template_edit.setText(str(self.template_path))
-                # Limit path field width; let the remaining space be a stretch column
+        # Limit path field width; let the remaining space be a stretch column
         tools_row = QHBoxLayout()
         left_layout.addLayout(tools_row)
         self.undo_btn = QPushButton("Undo")
@@ -2162,12 +2160,12 @@ class MainWindow(QMainWindow):
         action_row = QHBoxLayout()
         left_layout.addLayout(action_row)
 
-        self.fix_manifest_btn = QPushButton("Fix Output Manifest (Include All Files)")
-        self.fix_manifest_btn.clicked.connect(self.fix_output_manifest)
+        self.fix_manifest_btn = QPushButton("Fix Converted Manifest (Include All Files)")
+        self.fix_manifest_btn.clicked.connect(self.fix_converted_manifest)
         self.fix_manifest_btn.setEnabled(False)
 
-        self.relocate_out_btn = QPushButton("Output: Relocate Selected File...")
-        self.relocate_out_btn.clicked.connect(self.relocate_selected_output_file)
+        self.relocate_out_btn = QPushButton("Converted: Relocate Selected File...")
+        self.relocate_out_btn.clicked.connect(self.relocate_selected_converted_file)
         self.relocate_out_btn.setEnabled(False)
 
         action_row.addWidget(self.relocate_out_btn)
@@ -2189,11 +2187,11 @@ class MainWindow(QMainWindow):
         self.view_mode.addItems(
             [
                 "Populi view",
-                "Blackboard view",
-                "Output view",
-                "Unzipped view (Blackboard raw)",
+                "LMS view",
+                "Converted view",
+                "Unzipped view (LMS raw)",
                 "Unzipped view (Template raw)",
-                "Unzipped view (Output raw)",
+                "Unzipped view (Converted raw)",
             ]
         )
         self.view_mode.currentIndexChanged.connect(self.on_view_mode_changed)
@@ -2412,11 +2410,11 @@ class MainWindow(QMainWindow):
         )
 
         # >>> ADD THESE TWO LINES HERE <<<
-        viewing_output_raw = (
-            self.view_mode.currentText().strip() == "Unzipped view (Output raw)"
+        viewing_converted_raw = (
+            self.view_mode.currentText().strip() == "Unzipped view (Converted raw)"
         )
         self.relocate_out_btn.setEnabled(
-            enabled and viewing_output_raw and self.out_reader_state is not None
+            enabled and viewing_converted_raw and self.out_reader_state is not None
         )
         # <<< END ADDITION >>>
 
@@ -2427,12 +2425,145 @@ class MainWindow(QMainWindow):
 
     # ---------- file picking ----------
     # Everything below here is unchanged from your current file.
-    # (choose_bb, choose_template, choose_out, choose_and_read_output, reset_app, conversion, manifest fix, etc.)
+    # (choose_lms, choose_template, choose_out, choose_and_read_converted, reset_app, conversion, manifest fix, etc.)
 
-    def choose_bb(self):
+    # ---------- template selection ----------
+    def _effective_template_path(self) -> Path | None:
+        return self.session_template_override or self.template_path
+
+    def _refresh_template_ui(self) -> None:
+        p = self._effective_template_path()
+        self.template_edit.setText(str(p) if p else "")
+
+        # Keep menu radio state consistent.
+        try:
+            if self.session_template_override is None:
+                self.act_tmpl_use_default.setChecked(True)
+            else:
+                self.act_tmpl_use_alternate.setChecked(True)
+        except Exception:
+            pass
+
+    def _reset_template_reader_state(self) -> None:
+        if self.template_reader_state is not None:
+            try:
+                cleanup_reader_state(self.template_reader_state)
+            except Exception:
+                pass
+        self.template_reader_state = None
+        self.template_raw_files = []
+
+    def use_default_template(self) -> None:
+        """Use the stored default template (app data)."""
+        self.session_template_override = None
+        try:
+            self.template_path = get_default_populi_template_path()
+        except Exception as e:
+            self.template_path = None
+            QMessageBox.warning(
+                self,
+                "Default template missing",
+                f"Could not initialize the stored default template.\n\n{e}",
+            )
+        self._reset_template_reader_state()
+        self._refresh_template_ui()
+        self._try_auto_build_populi()
+
+    def choose_alternate_template_for_session(self) -> None:
+        """Pick an alternate template for the current session/tab only."""
+        p, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select alternate Populi template cartridge",
+            "",
+            "Cartridge (*.imscc)",
+        )
+        if not p:
+            # If user cancels, revert to default selection.
+            self.use_default_template()
+            return
+
+        alt = Path(p)
+        if (not alt.exists()) or (not alt.is_file()):
+            QMessageBox.warning(self, "Not found", f"File not found:\n{alt}")
+            self.use_default_template()
+            return
+
+        self.session_template_override = alt
+        self._reset_template_reader_state()
+        self._refresh_template_ui()
+        self._try_auto_build_populi()
+
+    def update_stored_default_template_via_dialog(self) -> None:
+        """Replace the stored default template in app data, with archive/delete prompt."""
+        p, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select new default Populi template cartridge",
+            "",
+            "Cartridge (*.imscc)",
+        )
+        if not p:
+            return
+
+        new_t = Path(p)
+
+        msg = QMessageBox(self)
+        msg.setIcon(QMessageBox.Question)
+        msg.setWindowTitle("Update stored default template")
+        msg.setText(
+            "This will replace the stored default template used by PPC Converter."
+            "\n\nWhat should be done with the existing stored template?"
+        )
+
+        btn_archive = msg.addButton("Archive", QMessageBox.AcceptRole)
+        btn_delete = msg.addButton("Delete", QMessageBox.DestructiveRole)
+        btn_cancel = msg.addButton("Cancel", QMessageBox.RejectRole)
+        msg.setDefaultButton(btn_archive)
+
+        msg.exec()
+        clicked = msg.clickedButton()
+        if clicked == btn_cancel:
+            return
+
+        archive_old = clicked == btn_archive
+
+        try:
+            new_store, archived = update_stored_default_template(
+                new_template_imscc=new_t,
+                archive_old=archive_old,
+            )
+        except Exception as e:
+            QMessageBox.critical(
+                self,
+                "Update failed",
+                f"Could not update the stored default template.\n\n{e}",
+            )
+            return
+
+        # Switch back to default after update.
+        self.session_template_override = None
+        self.template_path = new_store
+        self._reset_template_reader_state()
+        self._refresh_template_ui()
+
+        if archived is not None:
+            self.log.appendPlainText(f"Stored default template updated. Archived old template:\n{archived}\n")
+        else:
+            self.log.appendPlainText("Stored default template updated.\n")
+
+        self._try_auto_build_populi()
+
+    def open_template_folder(self) -> None:
+        try:
+            folder = stored_default_template_path().parent
+        except Exception:
+            return
+        folder.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def choose_lms(self):
 
 
-        p, _ = QFileDialog.getOpenFileName(self, "Select Blackboard cartridge", "", "Cartridge (*.imscc)")
+        p, _ = QFileDialog.getOpenFileName(self, "Select LMS cartridge", "", "Cartridge (*.imscc)")
 
 
         if not p:
@@ -2441,53 +2572,35 @@ class MainWindow(QMainWindow):
             return
 
 
-        self.bb_path = Path(p)
+        self.lms_path = Path(p)
 
 
-        self.bb_edit.setText(p)
+        self.lms_edit.setText(p)
 
 
-        self._load_blackboard_into_reader()
+        self._load_lms_into_reader()
 
-        # If both BB + Template are available, auto-build Populi view
+        # If both LMS + Template are available, auto-build Populi view
         self._try_auto_build_populi()
 
     def choose_template(self):
-
-
-        p, _ = QFileDialog.getOpenFileName(self, "Select Populi template cartridge", "", "Cartridge (*.imscc)")
-
-
-        if not p:
-
-
-            return
-
-
-        self.template_path = Path(p)
-
-
-        self.template_edit.setText(p)
-
-
-        self._load_template_into_reader()
-
-        # If both BB + Template are available, auto-build Populi view
-        self._try_auto_build_populi()
-    def _output_picker_start_dir(self) -> Path:
+        # Backward-compat shim: "choose_template" now means selecting a session-only
+        # alternate template via the Template menu.
+        self.choose_alternate_template_for_session()
+    def _converted_picker_start_dir(self) -> Path:
         if self.out_path_last and self.out_path_last.exists():
             return self.out_path_last.parent
-        if self.last_output_dir and self.last_output_dir.exists():
-            return self.last_output_dir
+        if self.last_converted_dir and self.last_converted_dir.exists():
+            return self.last_converted_dir
         if EXPORTS_DIR.exists():
             return EXPORTS_DIR
         return APP_BASE
 
-    def choose_and_read_output(self) -> None:
-        start_dir = str(self._output_picker_start_dir())
+    def choose_and_read_converted(self) -> None:
+        start_dir = str(self._converted_picker_start_dir())
         p, _ = QFileDialog.getOpenFileName(
             self,
-            "Select output cartridge to read",
+            "Select Converted cartridge to read",
             start_dir,
             "Cartridge (*.imscc)",
         )
@@ -2499,23 +2612,23 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Not found", f"File not found:\n{imscc}")
             return
 
-        self.last_output_dir = imscc.parent
+        self.last_converted_dir = imscc.parent
         self.out_path_last = imscc
 
         try:
-            self.log.appendPlainText("\nReading output cartridge...\n")
+            self.log.appendPlainText("\nReading Converted cartridge...\n")
             model = read_cartridge(imscc, logger=lambda s: self.log.appendPlainText(s))
             self.on_done_model(model)
-            self.load_output_cartridge(imscc, out_model=self.out_model)
-            self.log.appendPlainText(f"Output read complete. Raw files: {len(self.out_raw_files)}\n")
+            self.load_converted_cartridge(imscc, out_model=self.out_model)
+            self.log.appendPlainText(f"Converted read complete. Raw files: {len(self.out_raw_files)}\n")
 
-            self.view_mode.setCurrentText("Unzipped view (Output raw)")
+            self.view_mode.setCurrentText("Unzipped view (Converted raw)")
             self.render_current_view()
 
             self.fix_manifest_btn.setEnabled(True)
         except Exception:
             tb = traceback.format_exc()
-            self.log.appendPlainText("\nERROR while reading output:\n" + tb)
+            self.log.appendPlainText("\nERROR while reading Converted:\n" + tb)
             QMessageBox.critical(self, "Read failed", "See log for details.")
 
     # ---------- log controls ----------
@@ -2533,9 +2646,9 @@ class MainWindow(QMainWindow):
         self.scan_thread = None
         self.scan_worker = None
 
-        if self.bb_reader_state is not None:
+        if self.lms_reader_state is not None:
             try:
-                cleanup_reader_state(self.bb_reader_state)
+                cleanup_reader_state(self.lms_reader_state)
             except Exception:
                 pass
 
@@ -2554,35 +2667,25 @@ class MainWindow(QMainWindow):
         _wipe_dir_contents(WORK_DIR)
 
         
-        self.bb_path = None
-        self.template_path = None
+        self.lms_path = None
+        # Clear session override and restore stored default template
+        self.session_template_override = None
+        try:
+            self.template_path = get_default_populi_template_path()
+        except Exception:
+            self.template_path = None
 
-        self.bb_edit.clear()
-        self.template_edit.clear()
+        self.lms_edit.clear()
+        self._reset_template_reader_state()
+        self._refresh_template_ui()
 
-        # Restore any locked preferences (Clear Session should not wipe saved choices)
-        if self.prefs.locked_template_path:
+        # Reset Converted directory back to the locked Converted folder if one is set
+        self.last_converted_dir = EXPORTS_DIR
+        if self.prefs.locked_converted_dir:
             try:
-                tp = Path(self.prefs.locked_template_path)
-                if tp.exists() and tp.is_file():
-                    self.template_path = tp
-                    self.template_edit.setText(str(tp))
-                    self._load_template_into_reader()
-                else:
-                    self._show_nonmodal_warning(
-                        "Locked template not found",
-                        "Your saved Populi template path no longer exists."f"Saved path:{tp}" "Open Preferences to choose a new template, or Clear the locked template setting.",
-                    )
-            except Exception:
-                pass
-
-        # Reset output directory back to the locked output folder if one is set
-        self.last_output_dir = EXPORTS_DIR
-        if self.prefs.locked_output_dir:
-            try:
-                d = Path(self.prefs.locked_output_dir)
+                d = Path(self.prefs.locked_converted_dir)
                 if d.exists() and d.is_dir():
-                    self.last_output_dir = d
+                    self.last_converted_dir = d
             except Exception:
                 pass
 
@@ -2593,11 +2696,11 @@ class MainWindow(QMainWindow):
         self.undo_stack.clear()
         self.redo_stack.clear()
 
-        self.bb_reader_state = None
+        self.lms_reader_state = None
         self.template_reader_state = None
-        self.bb_raw_files = []
+        self.lms_raw_files = []
         self.template_raw_files = []
-        self.bb_tree = []
+        self.lms_tree = []
 
         self.out_reader_state = None
         self.out_raw_files = []
@@ -2643,9 +2746,9 @@ class MainWindow(QMainWindow):
 
     # ---------- overrides ----------
     def overrides_path(self) -> Path | None:
-        if not self.bb_path:
+        if not self.lms_path:
             return None
-        name = _safe_filename(self.bb_path.stem)
+        name = _safe_filename(self.lms_path.stem)
         return OVERRIDES_DIR / f"{name}.overrides.json"
 
     def load_overrides(self):
@@ -2817,9 +2920,9 @@ class MainWindow(QMainWindow):
 
     def _active_reader_state_for_mode(self, mode: str) -> ReaderState | None:
         mode = mode.strip()
-        if mode in {"Blackboard view", "Unzipped view (Blackboard raw)"}:
-            return self.bb_reader_state
-        if mode in {"Output view", "Unzipped view (Output raw)"}:
+        if mode in {"LMS view", "Unzipped view (LMS raw)"}:
+            return self.lms_reader_state
+        if mode in {"Converted view", "Unzipped view (Converted raw)"}:
             return self.out_reader_state
         if mode in {"Unzipped view (Template raw)"}:
             return self.template_reader_state
@@ -2827,18 +2930,18 @@ class MainWindow(QMainWindow):
 
     def _normal_mode_for_raw_mode(self, raw_mode: str) -> str | None:
         raw_mode = raw_mode.strip()
-        if raw_mode == "Unzipped view (Blackboard raw)":
-            return "Blackboard view"
-        if raw_mode == "Unzipped view (Output raw)":
-            return "Output view"
+        if raw_mode == "Unzipped view (LMS raw)":
+            return "LMS view"
+        if raw_mode == "Unzipped view (Converted raw)":
+            return "Converted view"
         return None  # template raw has no normal mode
 
     def _raw_mode_for_normal_mode(self, normal_mode: str) -> str | None:
         normal_mode = normal_mode.strip()
-        if normal_mode == "Blackboard view":
-            return "Unzipped view (Blackboard raw)"
-        if normal_mode == "Output view":
-            return "Unzipped view (Output raw)"
+        if normal_mode == "LMS view":
+            return "Unzipped view (LMS raw)"
+        if normal_mode == "Converted view":
+            return "Unzipped view (Converted raw)"
         return None
 
     def _resolve_tree_selection_to_rel(self, mode: str) -> str | None:
@@ -2975,9 +3078,9 @@ class MainWindow(QMainWindow):
         mode = self.view_mode.currentText().strip()
 
         if mode in {
-            "Unzipped view (Blackboard raw)",
+            "Unzipped view (LMS raw)",
             "Unzipped view (Template raw)",
-            "Unzipped view (Output raw)",
+            "Unzipped view (Converted raw)",
         }:
             self.tree.hide()
             self.raw_list.show()
@@ -2985,7 +3088,7 @@ class MainWindow(QMainWindow):
             self.render_raw_view()
             self._set_log_view_info(self._build_info_for_view(mode))
 
-            self.relocate_out_btn.setEnabled(mode == "Unzipped view (Output raw)" and self.out_reader_state is not None)
+            self.relocate_out_btn.setEnabled(mode == "Unzipped view (Converted raw)" and self.out_reader_state is not None)
             return
 
         self.raw_list.hide()
@@ -2993,15 +3096,15 @@ class MainWindow(QMainWindow):
 
         self.relocate_out_btn.setEnabled(False)
 
-        if mode == "Blackboard view":
+        if mode == "LMS view":
             self.apply_move_btn.setEnabled(False)
-            self.render_blackboard_view()
+            self.render_lms_view()
             self._set_log_view_info(self._build_info_for_view(mode))
             return
 
-        if mode == "Output view":
+        if mode == "Converted view":
             self.apply_move_btn.setEnabled(False)
-            self.render_output_view()
+            self.render_converted_view()
             self._set_log_view_info(self._build_info_for_view(mode))
             return
 
@@ -3017,7 +3120,7 @@ class MainWindow(QMainWindow):
             if not self.template_reader_state:
                 self.raw_list.addItem("No template loaded. Click Read Populi Template first.")
                 return
-            base = self.template_reader_state.bb_root
+            base = self.template_reader_state.lms_root
             for p in self.template_raw_files:
                 rel = p.relative_to(base).as_posix()
                 it = QListWidgetItem(rel)
@@ -3025,11 +3128,11 @@ class MainWindow(QMainWindow):
                 self.raw_list.addItem(it)
             return
 
-        if mode == "Unzipped view (Output raw)":
+        if mode == "Unzipped view (Converted raw)":
             if not self.out_reader_state:
-                self.raw_list.addItem("No output loaded. Run Conversion or Read Output (.imscc).")
+                self.raw_list.addItem("No Converted loaded. Run Conversion or Read Converted (.imscc).")
                 return
-            base = self.out_reader_state.bb_root
+            base = self.out_reader_state.lms_root
             for p in self.out_raw_files:
                 rel = p.relative_to(base).as_posix()
                 it = QListWidgetItem(rel)
@@ -3037,11 +3140,11 @@ class MainWindow(QMainWindow):
                 self.raw_list.addItem(it)
             return
 
-        if not self.bb_reader_state:
-            self.raw_list.addItem("No blackboard export loaded. Click Read Blackboard first.")
+        if not self.lms_reader_state:
+            self.raw_list.addItem("No LMS export loaded. Click Read LMS first.")
             return
-        base = self.bb_reader_state.bb_root
-        for p in self.bb_raw_files:
+        base = self.lms_reader_state.lms_root
+        for p in self.lms_raw_files:
             rel = p.relative_to(base).as_posix()
             it = QListWidgetItem(rel)
             it.setData(Qt.UserRole, str(p))
@@ -3060,7 +3163,7 @@ class MainWindow(QMainWindow):
         self._set_current_preview_path(p)
 
         mode = self.view_mode.currentText().strip()
-        self.relocate_out_btn.setEnabled(mode == "Unzipped view (Output raw)" and self.out_reader_state is not None)
+        self.relocate_out_btn.setEnabled(mode == "Unzipped view (Converted raw)" and self.out_reader_state is not None)
 
         # Keep log history; do not clear on selection.
 
@@ -3075,21 +3178,21 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self.log.appendPlainText(f"\nCould not read file: {p}\n{e}\n")
 
-    def render_blackboard_view(self):
+    def render_lms_view(self):
         self.tree.clear()
-        self.tree.setHeaderLabels(["Blackboard view", "identifier", "type"])
+        self.tree.setHeaderLabels(["LMS view", "identifier", "type"])
 
-        if not self.bb_reader_state:
-            self.tree.addTopLevelItem(QTreeWidgetItem(["No blackboard export loaded. Click Read Blackboard first.", "", ""]))
+        if not self.lms_reader_state:
+            self.tree.addTopLevelItem(QTreeWidgetItem(["No LMS export loaded. Click Read LMS first.", "", ""]))
             self.tree.expandToDepth(1)
             return
 
         top = QTreeWidgetItem(["imsmanifest.xml", "", ""])
         self.tree.addTopLevelItem(top)
 
-        if not self.bb_tree:
+        if not self.lms_tree:
             msg = "Manifest missing or could not be parsed."
-            if self.bb_reader_state.manifest_path and self.bb_reader_state.manifest_path.exists():
+            if self.lms_reader_state.manifest_path and self.lms_reader_state.manifest_path.exists():
                 msg = "Manifest present but could not be parsed."
             top.addChild(QTreeWidgetItem([msg, "", ""]))
             self.tree.expandToDepth(2)
@@ -3101,17 +3204,17 @@ class MainWindow(QMainWindow):
             for ch in n.children:
                 add_node(item, ch)
 
-        for n in self.bb_tree:
+        for n in self.lms_tree:
             add_node(top, n)
 
         self.tree.expandToDepth(3)
 
-    def render_output_view(self):
+    def render_converted_view(self):
         self.tree.clear()
-        self.tree.setHeaderLabels(["Output view", "identifier", "type"])
+        self.tree.setHeaderLabels(["Converted view", "identifier", "type"])
 
         if not self.out_reader_state:
-            self.tree.addTopLevelItem(QTreeWidgetItem(["No output loaded. Run Conversion or Read Output (.imscc).", "", ""]))
+            self.tree.addTopLevelItem(QTreeWidgetItem(["No Converted loaded. Run Conversion or Read Converted (.imscc).", "", ""]))
             self.tree.expandToDepth(1)
             return
 
@@ -3138,7 +3241,7 @@ class MainWindow(QMainWindow):
         # Include files that exist in the .imscc but are not referenced in imsmanifest.xml
         try:
             _, href_to_id = self._manifest_maps(self.out_reader_state)
-            out_root = self.out_reader_state.bb_root
+            out_root = self.out_reader_state.lms_root
             disk = []
             for p in self.out_raw_files:
                 try:
@@ -3164,52 +3267,46 @@ class MainWindow(QMainWindow):
         self.tree.expandToDepth(3)
 
     def render_populi_view(self):
-        self.tree.setHeaderLabels(["Populi View", "BB id", "kind"])
+        self.tree.setHeaderLabels(["Populi View", "LMS id", "kind"])
         self.populate_tree()
 
     # ---------- READ actions ----------
 
-    def _load_blackboard_into_reader(self) -> None:
-        """Load the currently selected Blackboard export into the reader state (unzip + manifest parse)."""
-        if not self.bb_path:
+    def _load_lms_into_reader(self) -> None:
+        """Load the currently selected LMS export into the reader state (unzip + manifest parse)."""
+        if not self.lms_path:
             return
 
         # clear any existing state
-        if self.bb_reader_state is not None:
+        if self.lms_reader_state is not None:
             try:
-                cleanup_reader_state(self.bb_reader_state)
+                cleanup_reader_state(self.lms_reader_state)
             except Exception:
                 pass
-            self.bb_reader_state = None
+            self.lms_reader_state = None
 
-        self.log.appendPlainText("Loading Blackboard export (unzipping + manifest parse)...\n")
+        self.log.appendPlainText("Loading LMS export (unzipping + manifest parse)...\n")
         try:
-            self.bb_reader_state = unzip_to_temp(self.bb_path)
-            self.bb_raw_files = list_all_files(self.bb_reader_state.bb_root)
-            self.bb_tree = parse_manifest_tree(self.bb_reader_state)
+            self.lms_reader_state = unzip_to_temp(self.lms_path)
+            self.lms_raw_files = list_all_files(self.lms_reader_state.lms_root)
+            self.lms_tree = parse_manifest_tree(self.lms_reader_state)
 
-            # If user is already in BB raw view, refresh immediately
-            if self.view_mode.currentText().strip() == "Unzipped view (Blackboard raw)":
+            # If user is already in LMS raw view, refresh immediately
+            if self.view_mode.currentText().strip() == "Unzipped view (LMS raw)":
                 self.render_current_view()
 
-            self.log.appendPlainText(f"Blackboard loaded. Raw files: {len(self.bb_raw_files)}\n")
+            self.log.appendPlainText(f"LMS loaded. Raw files: {len(self.lms_raw_files)}\n")
         except Exception:
             tb = traceback.format_exc()
-            self.log.appendPlainText("\nERROR while loading Blackboard export:\n" + tb)
+            self.log.appendPlainText("\nERROR while loading LMS export:\n" + tb)
             QMessageBox.critical(self, "Load failed", "See log for details.")
         finally:
             self._sync_move_controls()
 
     def _load_template_into_reader(self) -> None:
         """Load the currently selected Populi template into the reader state (unzip)."""
-        # respect locked template path if set and current isn't set
-        if not self.template_path and self.prefs.locked_template_path:
-            tp = Path(self.prefs.locked_template_path)
-            if tp.exists():
-                self.template_path = tp
-                self.template_edit.setText(str(tp))
-
-        if not self.template_path:
+        tpl = self._effective_template_path()
+        if not tpl:
             return
 
         if self.template_reader_state is not None:
@@ -3221,8 +3318,8 @@ class MainWindow(QMainWindow):
 
         self.log.appendPlainText("Loading Populi template (unzipping)...\n")
         try:
-            self.template_reader_state = unzip_to_temp(self.template_path)
-            self.template_raw_files = list_all_files(self.template_reader_state.bb_root)
+            self.template_reader_state = unzip_to_temp(tpl)
+            self.template_raw_files = list_all_files(self.template_reader_state.lms_root)
 
             if self.view_mode.currentText().strip() == "Unzipped view (Template raw)":
                 self.render_current_view()
@@ -3234,19 +3331,19 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Load failed", "See log for details.")
         finally:
             self._sync_move_controls()
-    def read_blackboard_only(self):
-        if not self.bb_path:
-            QMessageBox.warning(self, "Missing file", "Select a Blackboard export (.imscc) first.")
+    def read_lms_only(self):
+        if not self.lms_path:
+            QMessageBox.warning(self, "Missing file", "Select a LMS export (.imscc) first.")
             return
-        self._load_blackboard_into_reader()
+        self._load_lms_into_reader()
 
 
     def force_read_imscc_input(self) -> None:
         """Backup action: force re-read of selected .imscc inputs."""
         did_any = False
 
-        if self.bb_path:
-            self._load_blackboard_into_reader()
+        if self.lms_path:
+            self._load_lms_into_reader()
             did_any = True
 
         if getattr(self, "template_path", None):
@@ -3257,7 +3354,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self,
                 "Nothing to read",
-                "No Blackboard or Template .imscc is selected. Use the Load buttons first.",
+                "No LMS or Template .imscc is selected. Use the Load buttons first.",
             )
             return
 
@@ -3271,14 +3368,9 @@ class MainWindow(QMainWindow):
         self._load_template_into_reader()
 
     def read_both_build_populi(self):
-        if not self.template_path and self.prefs.locked_template_path:
-            tp = Path(self.prefs.locked_template_path)
-            if tp.exists():
-                self.template_path = tp
-                self.template_edit.setText(str(tp))
-
-        if not self.bb_path or not self.template_path:
-            QMessageBox.warning(self, "Missing files", "Select both BBRaw (.imscc) and Poptem (.imscc).")
+        tpl = self._effective_template_path()
+        if not self.lms_path or not tpl:
+            QMessageBox.warning(self, "Missing files", "Select a LMS export (.imscc) first.")
             return
 
         self.load_overrides()
@@ -3286,9 +3378,9 @@ class MainWindow(QMainWindow):
         self.log.appendPlainText("Reading both cartridges and building Populi preview structure...\n")
         try:
             pop_weeks, items = build_preview(
-                bb_imscc=self.bb_path,
-                pop_template_imscc=self.template_path,
-                logger=lambda s: self.log.appendPlainText(s),
+                lms_imscc=self.lms_path,
+                pop_template_imscc=tpl,
+                logger=lambda s: self.log.appendPlainText(s.rstrip() + "\n"),
             )
             self.pop_week_numbers = pop_weeks
             self.preview_items = items
@@ -3296,14 +3388,14 @@ class MainWindow(QMainWindow):
 
             self.log.appendPlainText(f"Populi preview build complete. Populi items: {len(items)}\n")
 
-            if self.bb_reader_state is None:
-                self.bb_reader_state = unzip_to_temp(self.bb_path)
-                self.bb_raw_files = list_all_files(self.bb_reader_state.bb_root)
-                self.bb_tree = parse_manifest_tree(self.bb_reader_state)
+            if self.lms_reader_state is None:
+                self.lms_reader_state = unzip_to_temp(self.lms_path)
+                self.lms_raw_files = list_all_files(self.lms_reader_state.lms_root)
+                self.lms_tree = parse_manifest_tree(self.lms_reader_state)
 
             if self.template_reader_state is None:
-                self.template_reader_state = unzip_to_temp(self.template_path)
-                self.template_raw_files = list_all_files(self.template_reader_state.bb_root)
+                self.template_reader_state = unzip_to_temp(tpl)
+                self.template_raw_files = list_all_files(self.template_reader_state.lms_root)
 
             self.render_current_view()
         except Exception:
@@ -3336,7 +3428,7 @@ class MainWindow(QMainWindow):
         self._sync_move_controls()
 
     def _apply_overrides_to_item(self, it: PreviewItem) -> PreviewItem:
-        ov = self.overrides.get(it.bb_identifierref)
+        ov = self.overrides.get(it.lms_identifierref)
         if not ov:
             return it
         week = ov.get("week")
@@ -3344,9 +3436,9 @@ class MainWindow(QMainWindow):
         if not isinstance(section, str) or not section.strip():
             return it
         if week is None:
-            return PreviewItem(it.title, it.bb_identifierref, it.kind, None, section.strip(), it.source_bucket)
+            return PreviewItem(it.title, it.lms_identifierref, it.kind, None, section.strip(), it.source_bucket)
         if isinstance(week, int):
-            return PreviewItem(it.title, it.bb_identifierref, it.kind, week, section.strip(), it.source_bucket)
+            return PreviewItem(it.title, it.lms_identifierref, it.kind, week, section.strip(), it.source_bucket)
         return it
 
     def populate_tree(self):
@@ -3401,8 +3493,8 @@ class MainWindow(QMainWindow):
                     else:
                         parent = unknown_node
 
-                leaf = QTreeWidgetItem([it.title, it.bb_identifierref, it.kind])
-                leaf.setData(0, Qt.UserRole, it.bb_identifierref)
+                leaf = QTreeWidgetItem([it.title, it.lms_identifierref, it.kind])
+                leaf.setData(0, Qt.UserRole, it.lms_identifierref)
                 parent.addChild(leaf)
 
             self.tree.expandToDepth(2)
@@ -3412,12 +3504,12 @@ class MainWindow(QMainWindow):
         self._sync_move_controls()
 
     # ---------- moves + undo ----------
-    def selected_bb_ids(self) -> list[str]:
+    def selected_lms_ids(self) -> list[str]:
         ids: list[str] = []
         for item in self.tree.selectedItems():
-            bbid = item.data(0, Qt.UserRole)
-            if isinstance(bbid, str) and bbid.strip():
-                ids.append(bbid.strip())
+            LMSid = item.data(0, Qt.UserRole)
+            if isinstance(LMSid, str) and LMSid.strip():
+                ids.append(LMSid.strip())
         return sorted(set(ids))
 
     def parse_move_target(self, text: str) -> tuple[int | None, str] | None:
@@ -3453,26 +3545,26 @@ class MainWindow(QMainWindow):
         if target is None:
             return
 
-        bb_ids = self.selected_bb_ids()
-        if not bb_ids:
+        lms_ids = self.selected_lms_ids()
+        if not lms_ids:
             QMessageBox.information(self, "No selection", "Select one or more items in the tree.")
             return
 
         week, section = target
 
-        before = {k: dict(self.overrides.get(k, {})) for k in bb_ids}
-        for bbid in bb_ids:
-            self.overrides[bbid] = {"week": week, "section": section}
-        after = {k: dict(self.overrides.get(k, {})) for k in bb_ids}
+        before = {k: dict(self.overrides.get(k, {})) for k in lms_ids}
+        for LMSid in lms_ids:
+            self.overrides[LMSid] = {"week": week, "section": section}
+        after = {k: dict(self.overrides.get(k, {})) for k in lms_ids}
 
-        self.undo_stack.append(MoveAction(bb_ids=bb_ids, before=before, after=after))
+        self.undo_stack.append(MoveAction(lms_ids=lms_ids, before=before, after=after))
         self.redo_stack.clear()
         self.undo_btn.setEnabled(True)
         self.redo_btn.setEnabled(False)
 
         self.save_overrides()
         self.populate_tree()
-        self.log.appendPlainText(f"Moved {len(bb_ids)} item(s) to: {target_text}")
+        self.log.appendPlainText(f"Moved {len(lms_ids)} item(s) to: {target_text}")
         self._sync_move_controls()
 
     def undo_move(self):
@@ -3480,11 +3572,11 @@ class MainWindow(QMainWindow):
             return
         action = self.undo_stack.pop()
 
-        for bbid, state in action.before.items():
+        for LMSid, state in action.before.items():
             if state:
-                self.overrides[bbid] = state
+                self.overrides[LMSid] = state
             else:
-                self.overrides.pop(bbid, None)
+                self.overrides.pop(LMSid, None)
 
         self.redo_stack.append(action)
         self.undo_btn.setEnabled(bool(self.undo_stack))
@@ -3493,7 +3585,7 @@ class MainWindow(QMainWindow):
         self.save_overrides()
         if self.view_mode.currentText().strip() == "Populi view":
             self.populate_tree()
-        self.log.appendPlainText(f"Undo: restored {len(action.bb_ids)} item(s)")
+        self.log.appendPlainText(f"Undo: restored {len(action.lms_ids)} item(s)")
         self._sync_move_controls()
 
     def redo_move(self):
@@ -3501,11 +3593,11 @@ class MainWindow(QMainWindow):
             return
         action = self.redo_stack.pop()
 
-        for bbid, state in action.after.items():
+        for LMSid, state in action.after.items():
             if state:
-                self.overrides[bbid] = state
+                self.overrides[LMSid] = state
             else:
-                self.overrides.pop(bbid, None)
+                self.overrides.pop(LMSid, None)
 
         self.undo_stack.append(action)
         self.undo_btn.setEnabled(True)
@@ -3514,11 +3606,11 @@ class MainWindow(QMainWindow):
         self.save_overrides()
         if self.view_mode.currentText().strip() == "Populi view":
             self.populate_tree()
-        self.log.appendPlainText(f"Redo: applied {len(action.bb_ids)} item(s)")
+        self.log.appendPlainText(f"Redo: applied {len(action.lms_ids)} item(s)")
         self._sync_move_controls()
 
-    # ---------- output loading ----------
-    def load_output_cartridge(self, out_path: Path, out_model: CartridgeModel | None = None) -> None:
+    # ---------- Converted loading ----------
+    def load_converted_cartridge(self, out_path: Path, out_model: CartridgeModel | None = None) -> None:
         if self.out_reader_state is not None:
             try:
                 cleanup_reader_state(self.out_reader_state)
@@ -3530,7 +3622,7 @@ class MainWindow(QMainWindow):
         self.out_model = out_model
 
         self.out_reader_state = unzip_to_temp(out_path)
-        self.out_raw_files = list_all_files(self.out_reader_state.bb_root)
+        self.out_raw_files = list_all_files(self.out_reader_state.lms_root)
         self.out_tree = parse_manifest_tree(self.out_reader_state)
 
         self.fix_manifest_btn.setEnabled(self.out_path_last is not None and self.out_path_last.exists())
@@ -3641,15 +3733,15 @@ class MainWindow(QMainWindow):
         tmp_out.replace(imscc_path)
         return (added, len(all_files))
 
-    def fix_output_manifest(self) -> None:
+    def fix_converted_manifest(self) -> None:
         target = self.out_path_last
         if target is None or not target.exists():
-            QMessageBox.information(self, "No output loaded", "Run Conversion or Read Output (.imscc) first.")
+            QMessageBox.information(self, "No Converted loaded", "Run Conversion or Read Converted (.imscc) first.")
             return
 
         try:
             self._set_main_controls_enabled(False)
-            self.log.appendPlainText("\n--- Fixing output imsmanifest.xml (include all files) ---\n")
+            self.log.appendPlainText("\n--- Fixing Converted imsmanifest.xml (include all files) ---\n")
 
             added, total = self._ensure_manifest_includes_all_files(target)
             self.log.appendPlainText(f"Manifest fix complete. Files seen: {total}. Added to manifest: {added}\n")
@@ -3660,8 +3752,8 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
-            self.load_output_cartridge(target, out_model=self.out_model)
-            self.view_mode.setCurrentText("Unzipped view (Output raw)")
+            self.load_converted_cartridge(target, out_model=self.out_model)
+            self.view_mode.setCurrentText("Unzipped view (Converted raw)")
             self.render_current_view()
 
             QMessageBox.information(
@@ -3678,18 +3770,16 @@ class MainWindow(QMainWindow):
 
     # ---------- conversion ----------
     def run_conversion(self):
-        # Allow locked template to satisfy template selection
-        if not self.template_path and self.prefs.locked_template_path:
-            tp = Path(self.prefs.locked_template_path)
-            if tp.exists():
-                self.template_path = tp
-                self.template_edit.setText(str(tp))
-
-        if not self.bb_path or not self.template_path:
-            QMessageBox.warning(self, "Missing files", "Select Blackboard (.imscc) and Populi Template (.imscc).")
+        tpl = self._effective_template_path()
+        if not self.lms_path or not tpl:
+            QMessageBox.warning(
+                self,
+                "Missing files",
+                "Select a LMS export (.imscc). A default Populi template is provided automatically.",
+            )
             return
 
-        locked_dir = (self.prefs.locked_output_dir or "").strip()
+        locked_dir = (self.prefs.locked_converted_dir or "").strip()
         out_path: Path | None = None
 
         if locked_dir:
@@ -3698,26 +3788,26 @@ class MainWindow(QMainWindow):
                 if d.exists() and d.is_dir():
                     base_dir = d
                     if self.prefs.auto_subfolder_per_conversion:
-                        base_dir = base_dir / f"{self.bb_path.stem} [converted]"
+                        base_dir = base_dir / f"{self.lms_path.stem} [converted]"
                     base_dir.mkdir(parents=True, exist_ok=True)
-                    out_path = base_dir / self._suggested_output_name(self.bb_path)
-                    self.last_output_dir = base_dir
+                    out_path = base_dir / self._suggested_converted_name(self.lms_path)
+                    self.last_converted_dir = base_dir
             except Exception:
                 out_path = None
 
         if out_path is None:
-            start_dir = self.last_output_dir if self.last_output_dir.exists() else EXPORTS_DIR
+            start_dir = self.last_converted_dir if self.last_converted_dir.exists() else EXPORTS_DIR
             if self.prefs.auto_subfolder_per_conversion:
                 try:
-                    start_dir = start_dir / f"{self.bb_path.stem} [converted]"
+                    start_dir = start_dir / f"{self.lms_path.stem} [converted]"
                     start_dir.mkdir(parents=True, exist_ok=True)
                 except Exception:
-                    start_dir = self.last_output_dir if self.last_output_dir.exists() else EXPORTS_DIR
+                    start_dir = self.last_converted_dir if self.last_converted_dir.exists() else EXPORTS_DIR
 
-            default_name = self._suggested_output_name(self.bb_path)
+            default_name = self._suggested_converted_name(self.lms_path)
             p, _ = QFileDialog.getSaveFileName(
                 self,
-                "Save output cartridge",
+                "Save Converted cartridge",
                 str(Path(start_dir) / default_name),
                 "Cartridge (*.imscc)",
             )
@@ -3729,7 +3819,7 @@ class MainWindow(QMainWindow):
                 out_path = out_path.with_suffix(".imscc")
 
             try:
-                self.last_output_dir = out_path.resolve().parent
+                self.last_converted_dir = out_path.resolve().parent
             except Exception:
                 pass
 
@@ -3739,7 +3829,7 @@ class MainWindow(QMainWindow):
         op = self.overrides_path()
 
         self.thread = QThread()
-        self.worker = Worker(self.bb_path, self.template_path, out_path, op)
+        self.worker = Worker(self.lms_path, tpl, out_path, op)
         self.worker.moveToThread(self.thread)
 
         self.thread.started.connect(self.worker.run)
@@ -3774,27 +3864,27 @@ class MainWindow(QMainWindow):
     def on_done(self, out_path: str):
         p = Path(out_path).resolve()
         try:
-            if self.bb_path is not None:
-                self._add_recent_input(self.bb_path)
+            if self.lms_path is not None:
+                self._add_recent_input(self.lms_path)
         except Exception:
             pass
         self.log.appendPlainText(f"\nDone.\nWrote: {p}")
 
         try:
-            self.last_output_dir = p.parent
+            self.last_converted_dir = p.parent
         except Exception:
-            self.last_output_dir = EXPORTS_DIR
+            self.last_converted_dir = EXPORTS_DIR
 
         try:
-            self.log.appendPlainText("\nReading output cartridge (auto)...\n")
-            self.load_output_cartridge(p, out_model=self.out_model)
-            self.log.appendPlainText(f"Output read complete. Raw files: {len(self.out_raw_files)}\n")
+            self.log.appendPlainText("\nReading Converted cartridge (auto)...\n")
+            self.load_converted_cartridge(p, out_model=self.out_model)
+            self.log.appendPlainText(f"Converted read complete. Raw files: {len(self.out_raw_files)}\n")
 
-            self.view_mode.setCurrentText("Unzipped view (Output raw)")
+            self.view_mode.setCurrentText("Unzipped view (Converted raw)")
             self.render_current_view()
         except Exception:
             tb = traceback.format_exc()
-            self.log.appendPlainText("\nERROR while reading output:\n" + tb)
+            self.log.appendPlainText("\nERROR while reading Converted:\n" + tb)
         finally:
             # Signal to the engine that the UI is done with the conversion workspace.
             try:
@@ -4056,7 +4146,7 @@ class MainWindow(QMainWindow):
         # Apply Move only works in Populi view, with a target selected, and at least 1 leaf selected.
         is_pop_view = self.view_mode.currentText().strip() == "Populi view"
         target_ok = self.parse_move_target(self.move_combo.currentText()) is not None
-        any_selected = bool(self.selected_bb_ids())
+        any_selected = bool(self.selected_lms_ids())
         self.apply_move_btn.setEnabled(is_pop_view and target_ok and any_selected)
 
 
@@ -4065,7 +4155,7 @@ class MainWindow(QMainWindow):
         # Path bars should occupy exactly 48% of window width (52% reduction)
         try:
             w = int(self.width() * 0.35)
-            self.bb_edit.setMaximumWidth(w)
+            self.lms_edit.setMaximumWidth(w)
             self.template_edit.setMaximumWidth(w)
         except Exception:
             pass

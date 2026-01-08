@@ -8,6 +8,7 @@ import shutil
 import xml.etree.ElementTree as ET
 
 from .io_zip import unzip_to_dir
+from .convert_core import default_populi_template_path
 from .convert_core import (
     _find_default_org,
     _bb_section_root,
@@ -26,7 +27,7 @@ from .convert_core import (
 @dataclass(frozen=True)
 class PreviewItem:
     title: str
-    bb_identifierref: str
+    lms_identifierref: str
     kind: str
     week_num: int | None
     section: str
@@ -74,8 +75,8 @@ def _match_week_from_title(title: str, known_weeks: set[int]) -> int | None:
 
 def build_preview(
     *,
-    bb_imscc: Path,
-    pop_template_imscc: Path,
+    lms_imscc: Path,
+    pop_template_imscc: Path | None = None,
     logger=print,
 ) -> tuple[list[int], list[PreviewItem]]:
     """
@@ -83,26 +84,29 @@ def build_preview(
       - pop_week_numbers: from the template, for the Move-to dropdown
       - items: a flat list of PreviewItem entries, bucketed with "messy but honest" coverage
     """
-    work_dir = Path(tempfile.mkdtemp(prefix="bb2pop_preview_"))
-    bb_dir = work_dir / "bb"
+    work_dir = Path(tempfile.mkdtemp(prefix="lms2pop_preview_"))
+    lms_dir = work_dir / "lms"
     pop_dir = work_dir / "pop"
 
     try:
-        unzip_to_dir(bb_imscc, bb_dir)
+        if pop_template_imscc is None:
+            pop_template_imscc = default_populi_template_path()
+
+        unzip_to_dir(lms_imscc, lms_dir)
         unzip_to_dir(pop_template_imscc, pop_dir)
 
-        bb_manifest = bb_dir / "imsmanifest.xml"
+        lms_manifest = lms_dir / "imsmanifest.xml"
         pop_manifest = pop_dir / "imsmanifest.xml"
 
-        if not bb_manifest.is_file():
-            raise FileNotFoundError("BB cartridge missing imsmanifest.xml")
+        if not lms_manifest.is_file():
+            raise FileNotFoundError("LMS cartridge missing imsmanifest.xml")
         if not pop_manifest.is_file():
             raise FileNotFoundError("Pop template missing imsmanifest.xml")
 
-        bb_tree = ET.parse(bb_manifest)
-        bb_root = bb_tree.getroot()
-        bb_org = _find_default_org(bb_root)
-        bb_res_by_id = _resource_map(bb_root)
+        lms_tree = ET.parse(lms_manifest)
+        lms_root = lms_tree.getroot()
+        lms_org = _find_default_org(lms_root)
+        lms_res_by_id = _resource_map(lms_root)
 
         pop_tree = ET.parse(pop_manifest)
         pop_root = pop_tree.getroot()
@@ -110,26 +114,26 @@ def build_preview(
 
         pop_weeks = _pop_week_numbers(pop_org)
 
-        bb_root_item = _bb_section_root(bb_org, "ROOT")
-        bb_interactive_item = _bb_section_root(bb_org, "INTERACTIVE")
-        bb_indirect_item = _bb_section_root(bb_org, "INDIRECT")
+        lms_root_item = _bb_section_root(lms_org, "ROOT")
+        lms_interactive_item = _bb_section_root(lms_org, "INTERACTIVE")
+        lms_indirect_item = _bb_section_root(lms_org, "INDIRECT")
 
-        if bb_root_item is None:
-            raise ValueError("Could not find BB ROOT section in organization")
+        if lms_root_item is None:
+            raise ValueError("Could not find LMS ROOT section in organization")
 
         items: list[PreviewItem] = []
-        seen: set[str] = set()  # de-dupe by bb_identifierref
-        known_bb_weeks = set(_find_bb_weeks(bb_root_item).keys())
+        seen: set[str] = set()  # de-dupe by lms_identifierref
+        known_bb_weeks = set(_find_bb_weeks(lms_root_item).keys())
 
         def add_item(*, title: str, idref: str, kind: str, week_num: int | None, section: str, bucket: str) -> None:
-            if not idref or idref not in bb_res_by_id:
+            if not idref or idref not in lms_res_by_id:
                 return
             if idref in seen:
                 return
             seen.add(idref)
             items.append(PreviewItem(
                 title=title,
-                bb_identifierref=idref,
+                lms_identifierref=idref,
                 kind=kind,
                 week_num=week_num,
                 section=section,
@@ -140,7 +144,7 @@ def build_preview(
         # 1) Course Overview: from "Start Here: Course Overview"
         # -------------------------
         start_here = None
-        for it in _item_children(bb_root_item):
+        for it in _item_children(lms_root_item):
             if _title_text(it).strip().lower() == "start here: course overview":
                 start_here = it
                 break
@@ -149,9 +153,9 @@ def build_preview(
             for child in _walk_items(start_here):
                 title = _title_text(child)
                 idref = (child.attrib.get("identifierref") or "").strip()
-                if not idref or idref not in bb_res_by_id:
+                if not idref or idref not in lms_res_by_id:
                     continue
-                kind = _classify_bb_resource(bb_res_by_id[idref])
+                kind = _classify_bb_resource(lms_res_by_id[idref])
                 if kind == "discussion":
                     section = "Discussions"
                 elif kind == "assessment":
@@ -170,21 +174,21 @@ def build_preview(
                     bucket="ROOT",
                 )
         else:
-            logger("Warning: BB 'Start Here: Course Overview' not found")
+            logger("Warning: LMS 'Start Here: Course Overview' not found")
 
         # -------------------------
         # 2) Weeks found under ROOT (keep your existing week mapping)
         # -------------------------
-        bb_weeks = _find_bb_weeks(bb_root_item)
+        lms_weeks = _find_bb_weeks(lms_root_item)
 
-        for wk_num, bb_week_item in sorted(bb_weeks.items()):
-            for bb_child in _item_children(bb_week_item):
-                title = _title_text(bb_child)
-                idref = (bb_child.attrib.get("identifierref") or "").strip()
-                if not idref or idref not in bb_res_by_id:
+        for wk_num, lms_week_item in sorted(lms_weeks.items()):
+            for lms_child in _item_children(lms_week_item):
+                title = _title_text(lms_child)
+                idref = (lms_child.attrib.get("identifierref") or "").strip()
+                if not idref or idref not in lms_res_by_id:
                     continue
 
-                kind = _classify_bb_resource(bb_res_by_id[idref])
+                kind = _classify_bb_resource(lms_res_by_id[idref])
                 tl = title.lower()
 
                 if "overview" in tl:
@@ -211,14 +215,14 @@ def build_preview(
         # -------------------------
         # 3) INTERACTIVE: recursively include everything, match week from title if possible
         # -------------------------
-        if bb_interactive_item is not None:
-            for node in _walk_items(bb_interactive_item):
+        if lms_interactive_item is not None:
+            for node in _walk_items(lms_interactive_item):
                 title = _title_text(node)
                 idref = (node.attrib.get("identifierref") or "").strip()
-                if not idref or idref not in bb_res_by_id:
+                if not idref or idref not in lms_res_by_id:
                     continue
 
-                kind = _classify_bb_resource(bb_res_by_id[idref])
+                kind = _classify_bb_resource(lms_res_by_id[idref])
                 wk = _match_week_from_title(title, known_bb_weeks)
 
                 # Heuristic: discussions go to Discussions; everything else is Unknown (still movable)
@@ -239,14 +243,14 @@ def build_preview(
         # -------------------------
         # 4) INDIRECT: include everything as Unknown (Populi often shows these as odd links)
         # -------------------------
-        if bb_indirect_item is not None:
-            for node in _walk_items(bb_indirect_item):
+        if lms_indirect_item is not None:
+            for node in _walk_items(lms_indirect_item):
                 title = _title_text(node)
                 idref = (node.attrib.get("identifierref") or "").strip()
-                if not idref or idref not in bb_res_by_id:
+                if not idref or idref not in lms_res_by_id:
                     continue
 
-                kind = _classify_bb_resource(bb_res_by_id[idref])
+                kind = _classify_bb_resource(lms_res_by_id[idref])
                 wk = _match_week_from_title(title, known_bb_weeks)
 
                 add_item(
@@ -261,16 +265,16 @@ def build_preview(
         # -------------------------
         # 5) ROOT leftovers (optional): anything else under ROOT not in weeks/start_here
         # -------------------------
-        # This catches weird top-level items BB sometimes dumps under ROOT.
-        for node in _walk_items(bb_root_item):
+        # This catches weird top-level items LMS sometimes dumps under ROOT.
+        for node in _walk_items(lms_root_item):
             title = _title_text(node)
             idref = (node.attrib.get("identifierref") or "").strip()
-            if not idref or idref not in bb_res_by_id:
+            if not idref or idref not in lms_res_by_id:
                 continue
             if idref in seen:
                 continue
 
-            kind = _classify_bb_resource(bb_res_by_id[idref])
+            kind = _classify_bb_resource(lms_res_by_id[idref])
             wk = _match_week_from_title(title, known_bb_weeks)
 
             add_item(

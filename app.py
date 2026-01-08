@@ -266,7 +266,7 @@ def main() -> int:
                             from engine.reader import unzip_to_temp, list_all_files
 
                             state = unzip_to_temp(tp)
-                            files = list_all_files(state.bb_root)
+                            files = list_all_files(state.lms_root)
 
                             res.update(
                                 {

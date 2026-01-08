@@ -10,6 +10,7 @@ import uuid
 import xml.etree.ElementTree as ET
 import os
 import time
+import sys
 
 from .io_zip import unzip_to_dir, zip_dir
 
@@ -24,8 +25,8 @@ def load_overrides_json(path: Path) -> dict[str, dict[str, Any]]:
     """
     Expected format:
       {
-        "BB_RESOURCE_ID": {"week": 3, "section": "Assignments"},
-        "BB_RESOURCE_ID2": {"week": null, "section": "Pages"}
+        "LMS_RESOURCE_ID": {"week": 3, "section": "Assignments"},
+        "LMS_RESOURCE_ID2": {"week": null, "section": "Pages"}
       }
     """
     if not path.is_file():
@@ -55,19 +56,92 @@ def _app_base_dir() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
-def _ppc_work_root() -> Path:
-    """
-    Portable sandbox work root:
-      <base>/data/work
+def _ppc_app_data_dir(app_name: str = "PPC Converter") -> Path:
+    """Per-user writable data directory (cross-platform).
 
-    This makes conversion portable even when run outside the UI.
+    Windows: %APPDATA%/<app_name>
+    macOS: ~/Library/Application Support/<app_name>
+    Linux: $XDG_DATA_HOME/<app_name> or ~/.local/share/<app_name>
     """
-    p = _app_base_dir() / "data" / "work"
+    if sys.platform.startswith("win"):
+        base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+
+    p = base / app_name
     p.mkdir(parents=True, exist_ok=True)
     return p
 
 
-def _new_work_dir(prefix: str = "bb2pop_") -> Path:
+def _factory_populi_template_path() -> Path:
+    """Locate the shipped factory Populi template.
+
+    We try a few locations so dev + bundled layouts both work:
+      - <base>/assets/templates/populi_default.imscc
+      - <base>/app/templates/populi_default.imscc  (legacy)
+    """
+    base = _app_base_dir()
+    candidates = [
+        base / "assets" / "templates" / "populi_default.imscc",
+        base / "app" / "templates" / "populi_default.imscc",
+    ]
+    for c in candidates:
+        if c.is_file():
+            return c
+    # Fall back to first candidate (useful for error messages)
+    return candidates[0]
+
+
+def _stored_populi_template_path() -> Path:
+    """Path to the user-writable stored default template."""
+    return _ppc_app_data_dir() / "templates" / "default.imscc"
+
+
+def ensure_stored_default_template() -> Path:
+    """Ensure there is a stored default template in App Data.
+
+    If missing, copy the shipped factory template into place.
+    """
+    dst = _stored_populi_template_path()
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.is_file():
+        return dst
+
+    src = _factory_populi_template_path()
+    if not src.is_file():
+        raise FileNotFoundError(
+            "Missing factory Populi template. Expected at: " + str(src)
+        )
+    shutil.copy2(src, dst)
+    return dst
+
+
+def default_populi_template_path() -> Path:
+    """Return the default Populi template used by the converter.
+
+    This is the stored (App Data) default. It is created on first run by
+    copying the shipped factory template.
+    """
+    try:
+        return ensure_stored_default_template()
+    except Exception:
+        # If something goes wrong, fall back to the factory path.
+        return _factory_populi_template_path()
+
+
+def _ppc_work_root() -> Path:
+    """
+    Per-user writable work root:
+      <app data>/work
+    """
+    p = _ppc_app_data_dir() / "work"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def _new_work_dir(prefix: str = "lms2pop_") -> Path:
     work_root = _ppc_work_root()
     stamp = time.strftime("%Y%m%d_%H%M%S")
     token = uuid.uuid4().hex[:8]
@@ -160,23 +234,23 @@ def _resources_el(root: ET.Element) -> ET.Element:
 
 
 def _copy_bb_resource_files(
-    bb_dir: Path,
-    bb_res_el: ET.Element,
+    lms_dir: Path,
+    lms_res_el: ET.Element,
     out_dir: Path,
     *,
     logger=print,
 ) -> list[str]:
     """
-    Copy all files referenced by <file href="..."> in a BB resource into out_dir.
+    Copy all files referenced by <file href="..."> in a LMS resource into out_dir.
     Returns list of hrefs copied (relative).
     """
     copied: list[str] = []
 
-    for f in bb_res_el.findall("{*}file"):
+    for f in lms_res_el.findall("{*}file"):
         href = (f.attrib.get("href") or "").strip()
         if not href:
             continue
-        src = bb_dir / href
+        src = lms_dir / href
         if not src.is_file():
             continue
         dst = out_dir / href
@@ -184,9 +258,9 @@ def _copy_bb_resource_files(
         shutil.copy2(src, dst)
         copied.append(href)
 
-    rhref = (bb_res_el.attrib.get("href") or "").strip()
+    rhref = (lms_res_el.attrib.get("href") or "").strip()
     if rhref:
-        src = bb_dir / rhref
+        src = lms_dir / rhref
         if src.is_file():
             dst = out_dir / rhref
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -194,18 +268,18 @@ def _copy_bb_resource_files(
             copied.append(rhref)
 
     if copied:
-        logger(f"Copied {len(copied)} file(s) for BB resource {bb_res_el.attrib.get('identifier','')}")
+        logger(f"Copied {len(copied)} file(s) for LMS resource {lms_res_el.attrib.get('identifier','')}")
     return sorted(set(copied))
 
 
 def _copy_bb_common_payloads(
-    bb_dir: Path,
+    lms_dir: Path,
     out_dir: Path,
     *,
     logger=print,
 ) -> None:
     """
-    Blackboard exports commonly place attachments and embedded assets under:
+    LMS exports commonly place attachments and embedded assets under:
       - read_only/...
       - web_content000xx/...
       - question_bank000xx/...
@@ -214,57 +288,57 @@ def _copy_bb_common_payloads(
     best-effort copy improves parity and prevents missing attachments.
     """
     # read_only is the big one (embedded files, assessment assets, etc.)
-    read_only = bb_dir / "read_only"
+    read_only = lms_dir / "read_only"
     if read_only.is_dir():
         shutil.copytree(read_only, out_dir / "read_only", dirs_exist_ok=True)
-        logger("Copied BB payload folder: read_only/")
+        logger("Copied LMS payload folder: read_only/")
 
     # Ultra document bodies and related content
-    for p in sorted(bb_dir.glob("web_content*")):
+    for p in sorted(lms_dir.glob("web_content*")):
         if p.is_dir():
             shutil.copytree(p, out_dir / p.name, dirs_exist_ok=True)
-            logger(f"Copied BB payload folder: {p.name}/")
+            logger(f"Copied LMS payload folder: {p.name}/")
         elif p.is_file():
             dst = out_dir / p.name
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(p, dst)
-            logger(f"Copied BB payload file: {p.name}")
+            logger(f"Copied LMS payload file: {p.name}")
 
     # Question banks. These may be removed from the output manifest later,
     # but copying here preserves parity for debugging.
-    for p in sorted(bb_dir.glob("question_bank*")):
+    for p in sorted(lms_dir.glob("question_bank*")):
         if p.is_dir():
             shutil.copytree(p, out_dir / p.name, dirs_exist_ok=True)
-            logger(f"Copied BB payload folder: {p.name}/")
+            logger(f"Copied LMS payload folder: {p.name}/")
         elif p.is_file():
             dst = out_dir / p.name
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(p, dst)
-            logger(f"Copied BB payload file: {p.name}")
+            logger(f"Copied LMS payload file: {p.name}")
 
 
 def _new_id(prefix: str) -> str:
     return f"{prefix}{uuid.uuid4().hex[:10]}"
 
 
-def _clone_resource_with_new_id(bb_res: ET.Element, new_id: str) -> ET.Element:
-    new_res = ET.Element(bb_res.tag, attrib=dict(bb_res.attrib))
+def _clone_resource_with_new_id(lms_res: ET.Element, new_id: str) -> ET.Element:
+    new_res = ET.Element(lms_res.tag, attrib=dict(lms_res.attrib))
     new_res.attrib["identifier"] = new_id
-    for child in list(bb_res):
+    for child in list(lms_res):
         new_res.append(child)
     return new_res
 
 
-def _bb_section_root(bb_org: ET.Element, title: str) -> ET.Element | None:
-    for it in bb_org.iter():
+def _bb_section_root(lms_org: ET.Element, title: str) -> ET.Element | None:
+    for it in lms_org.iter():
         if _is_item(it) and _title_text(it) == title:
             return it
     return None
 
 
-def _find_bb_weeks(bb_root_item: ET.Element) -> dict[int, ET.Element]:
+def _find_bb_weeks(lms_root_item: ET.Element) -> dict[int, ET.Element]:
     weeks: dict[int, ET.Element] = {}
-    for it in _item_children(bb_root_item):
+    for it in _item_children(lms_root_item):
         t = _title_text(it)
         m = WEEK_PLAIN.match(t)
         if m:
@@ -323,13 +397,13 @@ def _pop_find_course_overview(pop_org: ET.Element) -> ET.Element | None:
     return None
 
 
-def _classify_bb_resource(bb_res: ET.Element) -> str:
+def _classify_bb_resource(lms_res: ET.Element) -> str:
     """
     Return one of: page, file, discussion, assessment, question_bank, unknown
     """
-    rtype = (bb_res.attrib.get("type") or "").strip().lower()
-    href = (bb_res.attrib.get("href") or "").strip().lower()
-    files = [(f.attrib.get("href") or "").strip().lower() for f in bb_res.findall("{*}file")]
+    rtype = (lms_res.attrib.get("type") or "").strip().lower()
+    href = (lms_res.attrib.get("href") or "").strip().lower()
+    files = [(f.attrib.get("href") or "").strip().lower() for f in lms_res.findall("{*}file")]
 
     if "imsdt_xml" in rtype:
         return "discussion"
@@ -352,9 +426,9 @@ def _append_item(parent: ET.Element, title: str, identifierref: str) -> ET.Eleme
     return it
 
 
-def convert_bbraw_with_poptem(
+def convert_lmsraw_with_poptem(
     *,
-    bb_imscc: Path,
+    lms_imscc: Path,
     pop_template_imscc: Path,
     out_imscc: Path,
     overrides: dict[str, dict[str, object]] | None = None,
@@ -363,8 +437,8 @@ def convert_bbraw_with_poptem(
     overrides = overrides or {}
     out_imscc = out_imscc.resolve()
 
-    def override_dest(bb_rid: str) -> tuple[int | None, str] | None:
-        ov = overrides.get(bb_rid)
+    def override_dest(lms_rid: str) -> tuple[int | None, str] | None:
+        ov = overrides.get(lms_rid)
         if not ov:
             return None
         week = ov.get("week")
@@ -381,53 +455,53 @@ def convert_bbraw_with_poptem(
         return None
 
     # PPC portable sandbox work dir
-    work_dir = _new_work_dir(prefix="bb2pop_")
-    bb_dir = work_dir / "bb"
+    work_dir = _new_work_dir(prefix="lms2pop_")
+    lms_dir = work_dir / "lms"
     pop_dir = work_dir / "pop"
     out_dir = work_dir / "out"
 
     success = False
     try:
-        logger(f"Unzipping BB: {bb_imscc}")
-        unzip_to_dir(bb_imscc, bb_dir)
+        logger(f"Unzipping LMS: {lms_imscc}")
+        unzip_to_dir(lms_imscc, lms_dir)
 
         logger(f"Unzipping Pop template: {pop_template_imscc}")
         unzip_to_dir(pop_template_imscc, pop_dir)
 
         shutil.copytree(pop_dir, out_dir, dirs_exist_ok=True)
 
-        # Best-effort parity: copy common BB payload folders that often contain
+        # Best-effort parity: copy common LMS payload folders that often contain
         # embedded attachments not explicitly referenced by <resource><file>.
-        _copy_bb_common_payloads(bb_dir, out_dir, logger=logger)
+        _copy_bb_common_payloads(lms_dir, out_dir, logger=logger)
 
-        bb_manifest = bb_dir / "imsmanifest.xml"
+        lms_manifest = lms_dir / "imsmanifest.xml"
         out_manifest = out_dir / "imsmanifest.xml"
 
-        if not bb_manifest.is_file():
-            raise FileNotFoundError("BB cartridge missing imsmanifest.xml")
+        if not lms_manifest.is_file():
+            raise FileNotFoundError("LMS cartridge missing imsmanifest.xml")
         if not out_manifest.is_file():
             raise FileNotFoundError("Pop template missing imsmanifest.xml")
 
         ns_all = _iterparse_namespaces(out_manifest)
         _register_namespaces(ns_all)
 
-        bb_tree = ET.parse(bb_manifest)
-        bb_root = bb_tree.getroot()
-        bb_org = _find_default_org(bb_root)
-        bb_res_by_id = _resource_map(bb_root)
+        lms_tree = ET.parse(lms_manifest)
+        lms_root = lms_tree.getroot()
+        lms_org = _find_default_org(lms_root)
+        lms_res_by_id = _resource_map(lms_root)
 
         out_tree = ET.parse(out_manifest)
         out_root = out_tree.getroot()
         out_org = _find_default_org(out_root)
         out_resources_el = _resources_el(out_root)
 
-        bb_root_item = _bb_section_root(bb_org, "ROOT")
-        bb_interactive_item = _bb_section_root(bb_org, "INTERACTIVE")
+        lms_root_item = _bb_section_root(lms_org, "ROOT")
+        lms_interactive_item = _bb_section_root(lms_org, "INTERACTIVE")
 
-        if bb_root_item is None:
-            raise ValueError("Could not find BB ROOT section in organization")
-        if bb_interactive_item is None:
-            logger("Warning: Could not find BB INTERACTIVE section (discussions might be missed)")
+        if lms_root_item is None:
+            raise ValueError("Could not find LMS ROOT section in organization")
+        if lms_interactive_item is None:
+            logger("Warning: Could not find LMS INTERACTIVE section (discussions might be missed)")
 
         pop_weeks = _pop_find_week_items(out_org)
         pop_course_overview = _pop_find_course_overview(out_org)
@@ -439,36 +513,36 @@ def convert_bbraw_with_poptem(
         for _wk, pop_week_item in pop_weeks.items():
             _ensure_week_structure(pop_week_item)
 
-        bb_weeks = _find_bb_weeks(bb_root_item)
+        lms_weeks = _find_bb_weeks(lms_root_item)
 
-        bb_to_out_id: dict[str, str] = {}
+        lms_to_out_id: dict[str, str] = {}
 
-        def ensure_out_resource(bb_rid: str) -> str:
-            if bb_rid in bb_to_out_id:
-                return bb_to_out_id[bb_rid]
+        def ensure_out_resource(lms_rid: str) -> str:
+            if lms_rid in lms_to_out_id:
+                return lms_to_out_id[lms_rid]
 
-            bb_res = bb_res_by_id.get(bb_rid)
-            if bb_res is None:
-                raise KeyError(f"BB resource not found: {bb_rid}")
+            lms_res = lms_res_by_id.get(lms_rid)
+            if lms_res is None:
+                raise KeyError(f"LMS resource not found: {lms_rid}")
 
-            new_id = _new_id("bbres_")
-            new_res = _clone_resource_with_new_id(bb_res, new_id)
+            new_id = _new_id("lmsres_")
+            new_res = _clone_resource_with_new_id(lms_res, new_id)
             out_resources_el.append(new_res)
 
-            _copy_bb_resource_files(bb_dir, bb_res, out_dir, logger=logger)
+            _copy_bb_resource_files(lms_dir, lms_res, out_dir, logger=logger)
 
-            bb_to_out_id[bb_rid] = new_id
+            lms_to_out_id[lms_rid] = new_id
             return new_id
 
         def place_with_override_or_fallback(
             *,
-            bb_rid: str,
+            lms_rid: str,
             title: str,
             out_id: str,
             fallback_week: int | None,
             fallback_section: str,
         ) -> None:
-            dest = override_dest(bb_rid)
+            dest = override_dest(lms_rid)
             if dest is not None:
                 wk, sec = dest
                 if wk is None:
@@ -498,7 +572,7 @@ def convert_bbraw_with_poptem(
 
         # 1) Course Overview
         start_here = None
-        for it in _item_children(bb_root_item):
+        for it in _item_children(lms_root_item):
             if _title_text(it).strip().lower() == "start here: course overview":
                 start_here = it
                 break
@@ -509,9 +583,9 @@ def convert_bbraw_with_poptem(
                 for child in _item_children(node):
                     t = _title_text(child)
                     idref = (child.attrib.get("identifierref") or "").strip()
-                    if idref and idref in bb_res_by_id:
+                    if idref and idref in lms_res_by_id:
                         out_id = ensure_out_resource(idref)
-                        kind = _classify_bb_resource(bb_res_by_id[idref])
+                        kind = _classify_bb_resource(lms_res_by_id[idref])
 
                         if kind == "discussion":
                             fb_section = "Discussions"
@@ -523,7 +597,7 @@ def convert_bbraw_with_poptem(
                             fb_section = "Pages"
 
                         place_with_override_or_fallback(
-                            bb_rid=idref,
+                            lms_rid=idref,
                             title=t,
                             out_id=out_id,
                             fallback_week=None,
@@ -533,23 +607,23 @@ def convert_bbraw_with_poptem(
 
             ingest_bb_subtree_into_course_overview(start_here)
         else:
-            logger("Warning: BB 'Start Here: Course Overview' not found")
+            logger("Warning: LMS 'Start Here: Course Overview' not found")
 
         # 2) Weeks content
-        for wk_num, bb_week_item in sorted(bb_weeks.items()):
+        for wk_num, lms_week_item in sorted(lms_weeks.items()):
             pop_week = pop_weeks.get(wk_num)
             if pop_week is None:
                 logger(f"Warning: Pop template has no Week {wk_num} container; skipping")
                 continue
 
-            for bb_child in _item_children(bb_week_item):
-                t = _title_text(bb_child)
-                idref = (bb_child.attrib.get("identifierref") or "").strip()
-                if not idref or idref not in bb_res_by_id:
+            for lms_child in _item_children(lms_week_item):
+                t = _title_text(lms_child)
+                idref = (lms_child.attrib.get("identifierref") or "").strip()
+                if not idref or idref not in lms_res_by_id:
                     continue
 
                 out_id = ensure_out_resource(idref)
-                kind = _classify_bb_resource(bb_res_by_id[idref])
+                kind = _classify_bb_resource(lms_res_by_id[idref])
 
                 tl = t.lower()
                 if "overview" in tl:
@@ -568,7 +642,7 @@ def convert_bbraw_with_poptem(
                         fb_section = "Lecture Resources"
 
                 place_with_override_or_fallback(
-                    bb_rid=idref,
+                    lms_rid=idref,
                     title=fb_title,
                     out_id=out_id,
                     fallback_week=wk_num,
@@ -576,16 +650,16 @@ def convert_bbraw_with_poptem(
                 )
 
         # 3) Discussions and other interactive items (recursive)
-        if bb_interactive_item is not None:
-            for node in _walk_items(bb_interactive_item):
+        if lms_interactive_item is not None:
+            for node in _walk_items(lms_interactive_item):
                 dt = _title_text(node)
                 didref = (node.attrib.get("identifierref") or "").strip()
-                if not didref or didref not in bb_res_by_id:
+                if not didref or didref not in lms_res_by_id:
                     continue
 
                 wk_match: int | None = None
                 dl = dt.lower()
-                for wk_num in sorted(bb_weeks.keys()):
+                for wk_num in sorted(lms_weeks.keys()):
                     if f"week {wk_num}" in dl:
                         wk_match = wk_num
                         break
@@ -594,7 +668,7 @@ def convert_bbraw_with_poptem(
 
                 if wk_match is not None:
                     place_with_override_or_fallback(
-                        bb_rid=didref,
+                        lms_rid=didref,
                         title=dt,
                         out_id=out_id,
                         fallback_week=wk_match,
@@ -602,7 +676,7 @@ def convert_bbraw_with_poptem(
                     )
                 else:
                     place_with_override_or_fallback(
-                        bb_rid=didref,
+                        lms_rid=didref,
                         title=dt,
                         out_id=out_id,
                         fallback_week=None,
@@ -628,7 +702,7 @@ def convert_bbraw_with_poptem(
 
         # IMPORTANT:
         # Do NOT delete the conversion work_dir here.
-        # The UI may still need access to the unpacked folders (bb/, pop/, out/) for
+        # The UI may still need access to the unpacked folders (lms/, pop/, out/) for
         # follow-on reads and diagnostics. The UI should call `cleanup_work_dir()` on
         # the returned model once it is finished.
         def _cleanup_work_dir() -> None:
