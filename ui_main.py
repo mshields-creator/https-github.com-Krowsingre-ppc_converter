@@ -1237,6 +1237,11 @@ class MainWindow(QMainWindow):
         # -------- Help --------
         help_menu = menubar.addMenu("Help")
 
+        act_ppc_help = QAction("PPC Converter Help", self)
+        act_ppc_help.setShortcut(QKeySequence("F1"))
+        act_ppc_help.triggered.connect(self.show_ppc_help)
+        help_menu.addAction(act_ppc_help)
+
         act_license = QAction("License", self)
         act_license.triggered.connect(self.show_license)
         help_menu.addAction(act_license)
@@ -1282,19 +1287,47 @@ class MainWindow(QMainWindow):
 
     def show_about(self) -> None:
         text = (
-            f"{APP_NAME}\n\n"
-            "Converts exported Learning Management System (LMS) cartridges into a Populi-friendly cartridge that mirror prepared Populi templates.\n\n"
+            f"{APP_NAME}\n"
+            "Portable Populi Cartridge Converter\n\n"
+            "Version: Alpha\n"
+            "License: Apache 2.0\n\n"
+            "PPC Converter is a desktop application for converting LMS course cartridges into "
+            "Populi-compatible IMSCC files. It restructures manifests, reorganizes resources, "
+            "and separates unsupported data while preserving instructional content.\n\n"
             "What it does:\n"
             "• Reads an input .imscc\n"
+            "• Detects LMS origin via manifest analysis\n"
             "• Re-structures content into a Populi template layout\n"
-            "• Packages a Populi-ready .imscc Converted\n\n"
+            "• Separates and labels non-course data\n"
+            "• Packages a Populi-ready .imscc\n\n"
             "What it does not do:\n"
             "• Modify anything inside Populi after import\n\n"
-            "Tip: Lock a template and Converted folder in Preferences for faster conversions.\n\n© 2025 Krowsingre Publishing LLC"
+            "This application is in active development. While core functionality is stable, "
+            "some features are still experimental.\n\n"
+            "Tip: Lock a template and Converted folder in Preferences for faster conversions.\n\n"
+            "© 2025 Krowsingre Publishing LLC"
         )
+
         QMessageBox.information(self, "About PPC Converter", text)
 
+    def show_ppc_help(self) -> None:
+        text = (
+            "PPC Converter Help\n\n"
+            "PPC Converter assists with migrating LMS course cartridges into Populi.\n\n"
+            "Basic Workflow\n\n"
+            "Load an LMS cartridge (.imscc) or archive export (.zip)\n"
+            "Ensure a Populi template is configured\n"
+            "Review LMS and Populi manifests using the preview tabs\n"
+            "Convert and export the Populi-ready cartridge\n"
+            "Verify the converted course in Populi before publishing\n\n"
+            "Important Notes\n\n"
+            "Not all LMS data is transferable\n"
+            "Student data and grades are intentionally separated\n"
+            "Always review converted output before use\n\n"
+            "For detailed instructions, see the User Guide."
+        )
 
+        QMessageBox.information(self, "PPC Converter Help", text)
 
     # ---------- Dev menu ----------
     def _set_log_tab_visible(self, visible: bool) -> None:
