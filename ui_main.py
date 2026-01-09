@@ -76,7 +76,7 @@ APP_ORG = "Krowsingre"
 APP_NAME = "PPC Converter"
 APP_VERSION = "0.0.0-prealpha"  # not beta yet
 
-GITHUB_URL = "https://github.com/Krowsingre/ppc_converter"
+GITHUB_URL = "https://github.com/Krowsingre/ppcs-converter"
 
 
 @dataclass
@@ -648,6 +648,7 @@ from engine.pipeline import (
     update_stored_default_template,
 )
 from engine.preview import build_preview, PreviewItem
+from engine.io_zip import normalize_bb_archive_to_imscc
 from engine.reader import (
     cleanup_reader_state,
     list_all_files,
@@ -1187,6 +1188,10 @@ class MainWindow(QMainWindow):
         act_reset.triggered.connect(self.reset_app)
         tools_menu.addAction(act_reset)
 
+        act_import_archive = QAction("Import Archive (.zip) as LMS Cartridge", self)
+        act_import_archive.triggered.connect(self.import_archive_zip)
+        tools_menu.addAction(act_import_archive)
+
 
         act_force_read = QAction("Force Read .imscc (Input)", self)
         act_force_read.triggered.connect(self.force_read_imscc_input)
@@ -1548,6 +1553,10 @@ class MainWindow(QMainWindow):
         s = QSettings(APP_ORG, APP_NAME)
         # Store as a simple string for maximum compatibility across platforms.
         s.setValue(self._recent_settings_key(), "|".join(self._recent_inputs))
+        try:
+            s.sync()
+        except Exception:
+            pass
 
     def _add_recent_input(self, p: Path) -> None:
         try:
@@ -1784,9 +1793,45 @@ class MainWindow(QMainWindow):
 
 
     def _startup_apply_locked_template(self) -> None:
-        """Initialize the stored default template on startup (app data)."""
+        """Initialize the stored default template on startup (app data).
+
+        If app.py preloaded/unzipped a locked template during the splash screen, reuse that
+        reader state here so the Template Reader is immediately populated.
+        """
+        # 1) Prefer preloaded locked template (if present)
         try:
-            # Ensure stored default exists and update UI/menu state.
+            app = QApplication.instance()
+            pre = None
+            if app is not None:
+                pre = app.property("ppc_preloaded_template")
+                # clear so we do not reuse stale state across windows/sessions
+                app.setProperty("ppc_preloaded_template", None)
+
+            if isinstance(pre, dict) and pre.get("ok") and pre.get("reader_state") is not None:
+                try:
+                    self.template_path = Path(str(pre.get("path") or "")).expanduser()
+                except Exception:
+                    self.template_path = None
+
+                self.session_template_override = None
+                self.template_reader_state = pre["reader_state"]
+                self.template_raw_files = list(pre.get("raw_files") or [])
+                try:
+                    self.template_tree = parse_manifest_tree(self.template_reader_state)
+                except Exception:
+                    self.template_tree = None
+
+                self._refresh_template_ui()
+                self.log.appendPlainText(
+                    f"Startup: reused preloaded Populi template. Raw files: {len(self.template_raw_files)}"
+                )
+                return
+        except Exception:
+            # If preload reuse fails, fall back to stored default template below.
+            pass
+
+        # 2) Fallback: ensure stored default exists and update UI/menu state.
+        try:
             self.template_path = get_default_populi_template_path()
             self.session_template_override = None
             self._refresh_template_ui()
@@ -2051,7 +2096,7 @@ class MainWindow(QMainWindow):
                 return (
                     "Unzipped (Template raw)\n\n"
                     "Status: Not loaded\n"
-                    "Action: Click 'Read Populi Template'\n"
+                    "Action: Set Populi template in Preferences\n"
                 )
             return (
                 "Unzipped (Template raw)\n\n"
@@ -2391,7 +2436,7 @@ class MainWindow(QMainWindow):
 
 
         # Segmented logger (all log routing and persistence lives in engine.logging_seg)
-        self.log = SegmentedLogManager(QSettings(APP_ORG, APP_NAME), LOG_DIR, disk_filename="ppc_converter.log", parent=self)
+        self.log = SegmentedLogManager(QSettings(APP_ORG, APP_NAME), LOG_DIR, disk_filename="ppcs_converter.log", parent=self)
 
         def _view_key(label: str) -> str:
             t = (label or "").strip().lower()
@@ -2737,6 +2782,63 @@ class MainWindow(QMainWindow):
             return
         folder.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def import_archive_zip(self) -> None:
+        """Import a non-IMSCC exported archive (.zip) and repackage it as an .imscc input, then load it."""
+        start_dir = ""
+        try:
+            if getattr(self, "lms_path", None):
+                start_dir = str(Path(self.lms_path).resolve().parent)
+        except Exception:
+            start_dir = ""
+
+        p, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select LMS export archive (.zip)",
+            start_dir,
+            "Archive (*.zip)",
+        )
+        if not p:
+            return
+
+        src_zip = Path(p).resolve()
+        if not src_zip.exists():
+            QMessageBox.warning(self, "Not found", f"File not found:\n{src_zip}")
+            return
+
+        # Where to put the repacked imscc
+        try:
+            import time
+            ts = time.strftime("%Y%m%d_%H%M%S")
+            out_dir = (WORK_DIR / "archive_imports" / ts)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            out_imscc = out_dir / f"{src_zip.stem}.imscc"
+        except Exception:
+            QMessageBox.critical(self, "Import failed", "Could not create a working folder for archive import.")
+            return
+
+        self.log.appendPlainText(f"Importing archive as LMS cartridge:\n{src_zip}\n")
+        try:
+            normalize_bb_archive_to_imscc(src_zip, out_imscc, work_dir=out_dir)
+        except Exception as e:
+            QMessageBox.critical(
+                self,
+                "Import failed",
+                "Could not repackage this archive as an IMSCC input.\n\n"
+                f"{e}",
+            )
+            return
+
+        # Treat the repacked imscc as the selected LMS input
+        self.lms_path = out_imscc.resolve()
+        try:
+            self.lms_edit.setText(str(self.lms_path))
+        except Exception:
+            pass
+
+        self._load_lms_into_reader()
+        self._try_auto_build_expected_manifest()
+
 
     def choose_lms(self):
 
@@ -3727,6 +3829,10 @@ class MainWindow(QMainWindow):
             self.lms_reader_state = unzip_to_temp(self.lms_path)
             self.lms_raw_files = list_all_files(self.lms_reader_state.lms_root)
             self.lms_tree = parse_manifest_tree(self.lms_reader_state)
+            try:
+                self._add_recent_input(self.lms_path)
+            except Exception:
+                pass
 
             # If user is already in LMS raw view, refresh immediately
             if self.view_mode.currentText().strip() == "Unzipped (LMS raw)":

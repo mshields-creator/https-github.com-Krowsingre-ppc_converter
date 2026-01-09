@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+import traceback
 import random
 from pathlib import Path
 
@@ -92,7 +93,7 @@ def main() -> int:
     _append_startup_log(logp, "PPC: qt plugin paths set")
 
     _append_startup_log(logp, "PPC: importing PySide6")
-    from PySide6.QtWidgets import QApplication, QSplashScreen, QMainWindow, QMdiArea
+    from PySide6.QtWidgets import QApplication, QSplashScreen, QMainWindow, QMdiArea, QMessageBox
     from PySide6.QtGui import QIcon, QPixmap, QPainter, QPen
     from PySide6.QtCore import Qt, QTimer, QRectF, QEvent
 
@@ -521,26 +522,68 @@ def main() -> int:
 
     def show_main_window() -> None:
         _append_startup_log(logp, "PPC: creating TabHost/MainWindow")
-        host = TabHost()
+        host = None
         try:
-            host.setWindowTitle(APP_NAME)
-        except Exception:
-            pass
-        host.resize(1100, 700)
-        host.show()
-        holder["host"] = host
-        try:
-            app.setProperty("ppc_tab_host", host)
-        except Exception:
-            pass
+            host = TabHost()
+            try:
+                host.setWindowTitle(APP_NAME)
+            except Exception:
+                pass
+            host.resize(1100, 700)
+            host.show()
+            holder["host"] = host
+            try:
+                app.setProperty("ppc_tab_host", host)
+            except Exception:
+                pass
 
-        # First tab
-        w = host.add_new_tab()
-        holder["w"] = w
+            # First tab
+            w = host.add_new_tab()
+            holder["w"] = w
 
-        if splash is not None:
-            splash.stop()
-            splash.finish(host)
+        except Exception as e:
+            _append_startup_log(logp, "PPC: ERROR while creating main window")
+            _append_startup_log(logp, traceback.format_exc())
+
+            # Ensure splash isn't left hanging on failure
+            if splash is not None:
+                try:
+                    splash.stop()
+                except Exception:
+                    pass
+                try:
+                    splash.close()
+                except Exception:
+                    pass
+
+            try:
+                QMessageBox.critical(
+                    None,
+                    APP_NAME,
+                    "The app failed to start.\\n\\n"
+                    f"{e}\\n\\n"
+                    "See the startup log for details."
+                )
+            except Exception:
+                pass
+
+            try:
+                app.quit()
+            except Exception:
+                pass
+            return
+
+        # Normal success path: close splash cleanly
+        if splash is not None and host is not None:
+            try:
+                splash.stop()
+                splash.finish(host)
+            except Exception:
+                try:
+                    splash.close()
+                except Exception:
+                    pass
+
 
     # Keep splash visible for ~4 seconds, then open the app
     if splash is not None:
