@@ -21,7 +21,7 @@ from .convert_core import (
     _is_item,
 )
 
-# A "destination" in the Populi preview tree.
+# A "destination" in the Expected Manifest tree.
 # week_num: None means Course Overview
 # section: one of Pages, Assignments, Discussions, Files, Overview, Lecture Resources, Summary, Unknown
 @dataclass(frozen=True)
@@ -162,6 +162,8 @@ def build_preview(
                     section = "Assignments"
                 elif kind == "file":
                     section = "Files"
+                elif kind == "non_course":
+                    section = "Non-course data"
                 else:
                     section = "Pages"
 
