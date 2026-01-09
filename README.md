@@ -1,106 +1,103 @@
-PPC Converter (Portable Populi Cartridge Converter)
+# PPC Converter  
+**Portable Populi Cartridge Converter**
 
-Status: Alpha
+**Status:** Alpha
 
-PPC Converter is a desktop application for converting LMS course cartridges into Populi-compatible IMSCC cartridges. It is designed to preserve instructional content while restructuring manifests, resources, and references to align with Populi’s requirements.
+PPC Converter is a desktop application for converting LMS course cartridges into Populi-compatible IMSCC cartridges. It is designed to preserve instructional content while restructuring manifests, resources, and references to align with Populi requirements.
 
 This tool is intended for instructional designers, administrators, and educators migrating courses from other LMS platforms into Populi.
 
-Current Capabilities
-Supported Inputs
+---
 
-LMS IMSCC cartridges
+## Current Capabilities
 
-Blackboard
+### Supported Inputs
 
-Canvas
+- LMS IMSCC cartridges:
+  - Blackboard  
+  - Canvas  
+  - Brightspace
+- Blackboard archive exports (`.zip`) via **Tools** menu (alpha support)
 
-Brightspace
+### Output
 
-Blackboard archive exports (.zip) via Tools menu (alpha support)
+- Populi-compatible IMSCC cartridge
+- Cleaned and normalized manifest
+- Reorganized resource structure
 
-Output
+---
 
-Populi-compatible IMSCC cartridge
+## Key Features
 
-Cleaned and normalized manifest
+- Automatic cartridge unpacking and inspection  
+- LMS origin detection via manifest analysis  
+- Populi template system with cached startup loading  
+- Multi-tab workflow for parallel conversions  
 
-Reorganized resource structure
+### Manifest Preview Views
 
-Key Features
+- LMS Manifest  
+- Populi Manifest  
+- Raw file structure  
 
-Automatic cartridge unpacking and inspection
+### Preview Reader
 
-LMS origin detection via manifest analysis
+- Human-readable preview mode  
+- Strips markup from XML, HTML, DAT, and similar files  
 
-Populi template system with cached startup loading
+### Logging
 
-Multi-tab workflow for parallel conversions
+- Startup log  
+- Runtime log  
+- Error log  
 
-Manifest preview views:
+### Data Handling
 
-LMS Manifest
+- Duplicate file detection with tagging and logging  
+- Separation and labeling of non-course data:
+  - Student data  
+  - Grades  
+  - Notes and metadata  
 
-Populi Manifest
+### Application Features
 
-Raw file structure
+- Persistent preferences  
+- Recent files tracking  
+- PyInstaller-ready desktop packaging for Windows and macOS  
 
-Human-readable preview mode that strips markup from XML, HTML, DAT, and similar files
+---
 
-Structured logging:
+## Application Status: Alpha
 
-Startup
-
-Runtime
-
-Error
-
-Duplicate file detection with tagging and logging
-
-Separation and labeling of non-course data:
-
-Student data
-
-Grades
-
-Notes and metadata
-
-Persistent preferences and recent files tracking
-
-PyInstaller-ready desktop packaging for Windows and macOS
-
-Application Status: Alpha
-
-PPC Converter is currently in Alpha.
+PPC Converter is currently in **Alpha**.
 
 This means:
 
-Core conversion logic is functional
-
-Major features are present
-
-Edge cases and UI refinements are still in progress
-
-Backward compatibility is not guaranteed between alpha releases
+- Core conversion logic is functional  
+- Major features are present  
+- Edge cases and UI refinements are still in progress  
+- Backward compatibility is not guaranteed between alpha releases  
 
 Use on production course data only after verification.
 
-What Is Not Finished Yet
+---
 
-Full Blackboard archive export conversion
+## What Is Not Finished Yet
 
-UI-based duplicate resolution workflow
+- Full Blackboard archive export conversion  
+- UI-based duplicate resolution workflow  
+- Crash recovery and session resume  
+- Batch conversion interface  
+- Preview side-by-side text and code views  
 
-Crash recovery and session resume
+---
 
-Batch conversion interface
-
-Preview side-by-side text and code views
-
-License
+## License
 
 Apache License 2.0
 
-Disclaimer
+---
+
+## Disclaimer
 
 This project is not affiliated with Populi or any LMS vendor.
