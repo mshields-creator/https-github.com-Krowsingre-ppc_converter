@@ -76,7 +76,7 @@ APP_ORG = "Krowsingre"
 APP_NAME = "PPC Converter"
 APP_VERSION = "0.0.0-prealpha"  # not beta yet
 
-GITHUB_URL = "https://github.com/Krowsingre/ppcs-converter"
+GITHUB_URL = "https://github.com/Krowsingre/ppc_converter"
 
 
 @dataclass
@@ -1740,18 +1740,24 @@ class MainWindow(QMainWindow):
                 pass
 
     def _try_auto_build_expected_manifest(self) -> None:
-        """If LMS + Template are present, automatically build Expected Manifest and switch to it."""
+        """If LMS + Template are present, automatically build Expected Manifest (without changing the current view)."""
         if not self.lms_path or not self._effective_template_path():
             return
         try:
-            # Build preview + move options + ensure reader states exist
+            # Build preview + move options + ensure reader states exist.
+            # Do NOT switch the user's current view; they asked for LMS + Manifest to remain the default.
             self.read_both_build_expected_manifest()
-            # Switch to Expected Manifest
-            self.view_mode.setCurrentText("Expected Manifest")
-            self.render_current_view()
+
+            # Ensure the visible controls remain consistent with the active internal mode.
+            # (read_both_build_expected_manifest may call render_current_view.)
+            try:
+                self._sync_view_controls_from_mode(self.view_mode.currentText().strip())
+            except Exception:
+                pass
         except Exception:
             # read_both_build_expected_manifest already logs + shows modal errors, but keep safe
             pass
+
 
     def _startup_auto_load_locked_template(self) -> None:
         """On startup, auto-read locked template if set; warn if missing."""
@@ -2192,24 +2198,22 @@ class MainWindow(QMainWindow):
 
         top.addWidget(btn_lms, 0, 0)
         top.addWidget(self.lms_edit, 0, 1)
-        # Row 1: Template (managed by app)
+
+        # Template path (managed by app)
+        # Kept as an attribute for internal updates, but removed from the front UI per request.
         self.template_edit = QLineEdit()
         self.template_edit.setMinimumWidth(520)
         self.template_edit.setPlaceholderText("Populi template cartridge (.imscc)")
         self.template_edit.setReadOnly(True)
-
-        lbl_template = QLabel("Template:")
-        top.addWidget(lbl_template, 1, 0)
-        top.addWidget(self.template_edit, 1, 1)
+        self.template_edit.setVisible(False)
         # Row 2: Run Conversion
         self.run_btn = QPushButton("Run Conversion")
         self.run_btn.clicked.connect(self.run_conversion)
-        top.addWidget(self.run_btn, 2, 0)
+        top.addWidget(self.run_btn, 1, 0)
 
         # Column sizing: keep path fields about half width
         top.addWidget(QWidget(), 0, 2)
         top.addWidget(QWidget(), 1, 2)
-        top.addWidget(QWidget(), 2, 2)
         top.setColumnStretch(1, 1)
         top.setColumnStretch(2, 1)
         top.setColumnMinimumWidth(1, 860)
@@ -2387,7 +2391,7 @@ class MainWindow(QMainWindow):
 
 
         # Segmented logger (all log routing and persistence lives in engine.logging_seg)
-        self.log = SegmentedLogManager(QSettings(APP_ORG, APP_NAME), LOG_DIR, disk_filename="ppcs_converter.log", parent=self)
+        self.log = SegmentedLogManager(QSettings(APP_ORG, APP_NAME), LOG_DIR, disk_filename="ppc_converter.log", parent=self)
 
         def _view_key(label: str) -> str:
             t = (label or "").strip().lower()
@@ -2480,6 +2484,11 @@ class MainWindow(QMainWindow):
         preview_toolbar.addStretch(1)
         preview_toolbar.addWidget(QLabel("View:"))
         preview_toolbar.addWidget(self.preview_mode)
+        preview_toolbar.addStretch(1)
+        self.preview_clear_btn = QPushButton("Clear Preview")
+        self.preview_clear_btn.setToolTip("Clear the preview pane")
+        self.preview_clear_btn.clicked.connect(self.clear_preview)
+        preview_toolbar.addWidget(self.preview_clear_btn)
 
         ph_layout.addLayout(preview_toolbar)
 
@@ -2906,13 +2915,7 @@ class MainWindow(QMainWindow):
 
         self.log.appendPlainText("Reset complete. Ready for a fresh start.\n")
 
-        self._set_current_preview_path(None)
-        self.html_view.hide()
-        if _HAS_QT_PDF and self.pdf_view is not None:
-            self.pdf_view.hide()
-        self.img_scroll.hide()
-        self.text_view.show()
-        self.text_view.setPlainText("Select a file in an Unzipped mode to preview it.\n")
+        self.clear_preview("Select a file in an Unzipped mode to preview it.\n")
 
         self.left_find_bar.setVisible(False)
         self.preview_find_bar.setVisible(False)
@@ -3105,7 +3108,8 @@ class MainWindow(QMainWindow):
 
     def _active_reader_state_for_mode(self, mode: str) -> ReaderState | None:
         mode = mode.strip()
-        if mode in {"LMS", "Unzipped (LMS raw)"}:
+        # Expected Manifest is still backed by the LMS reader state (we're previewing/mapping files from the LMS cartridge).
+        if mode in {"LMS", "Expected Manifest", "Unzipped (LMS raw)"}:
             return self.lms_reader_state
         if mode in {"Converted", "Unzipped (Converted raw)"}:
             return self.out_reader_state
@@ -3123,7 +3127,7 @@ class MainWindow(QMainWindow):
 
     def _raw_mode_for_normal_mode(self, normal_mode: str) -> str | None:
         normal_mode = normal_mode.strip()
-        if normal_mode == "LMS":
+        if normal_mode in {"LMS", "Expected Manifest"}:
             return "Unzipped (LMS raw)"
         if normal_mode == "Converted":
             return "Unzipped (Converted raw)"
@@ -3224,34 +3228,152 @@ class MainWindow(QMainWindow):
 
         self._select_tree_item(item)
 
-    def _on_tree_context_menu(self, pos) -> None:
-        mode = self.view_mode.currentText().strip()
-        raw_mode = self._raw_mode_for_normal_mode(mode)
-        if raw_mode is None:
+
+    
+    def _modes_for_source(self, src: int) -> dict[str, str]:
+        """
+        Return internal view_mode strings for a given source tab index:
+        0 = LMS, 1 = Template, 2 = Converted.
+        Keys: "Actual", "Manifest", optionally "Expected".
+        """
+        if int(src) == 0:
+            return {
+                "Actual": "Unzipped (LMS raw)",
+                "Manifest": "LMS",
+                "Expected": "Expected Manifest",
+            }
+        if int(src) == 1:
+            return {
+                "Actual": "Unzipped (Template raw)",
+                "Manifest": "Template",
+            }
+        return {
+            "Actual": "Unzipped (Converted raw)",
+            "Manifest": "Converted",
+        }
+
+    def _jump_to_mode_by_rel(self, target_mode: str, rel: str, source_mode: str) -> None:
+        """Jump to target view_mode and try to select the same file (by rel/href/id)."""
+        if not rel:
             return
 
+        target_mode = (target_mode or "").strip()
+        source_mode = (source_mode or "").strip()
+
+        # Raw (unzipped) target
+        if target_mode.startswith("Unzipped"):
+            self.view_mode.setCurrentText(target_mode)
+            self.render_current_view()
+            if not self._select_raw_by_rel(rel):
+                QMessageBox.information(self, "Not found", "Could not locate that file in the Actual view.")
+            return
+
+        # Normal (tree) target
+        self.view_mode.setCurrentText(target_mode)
+        self.render_current_view()
+
+        candidates: list[str] = []
+
+        # If coming from raw, try resolving to an identifier first
+        if source_mode.startswith("Unzipped"):
+            tref = self._resolve_raw_rel_to_tree_ref(source_mode, rel)
+            if tref:
+                candidates.append(str(tref))
+
+        # If coming from a tree, try current ref first
+        if not source_mode.startswith("Unzipped"):
+            cur_ref = self._current_tree_ref()
+            if cur_ref:
+                candidates.append(str(cur_ref))
+
+        # Always try the rel itself
+        candidates.append(rel)
+
+        # Try normalized rel too
+        nrel = self._norm_rel(rel)
+        if nrel and nrel != rel:
+            candidates.append(nrel)
+
+        for c in candidates:
+            if not c:
+                continue
+            item = self._find_tree_item_by_ref_or_href(c)
+            if item is not None:
+                self._select_tree_item(item)
+                return
+
+        QMessageBox.information(self, "Not found", "Could not locate a matching item in the target view.")
+
+
+    def _on_tree_context_menu(self, pos) -> None:
+        mode = self.view_mode.currentText().strip()
         if not self.tree.selectedItems():
             return
 
+        rel = self._resolve_tree_selection_to_rel(mode)
+        if not rel:
+            QMessageBox.information(self, "No file", "Select a file-like item first.")
+            return
+
         menu = QMenu(self)
-        act = QAction("Show this file in raw view", self)
-        act.triggered.connect(self.swap_to_raw_view_for_selected)
-        menu.addAction(act)
+
+        options = []
+        src = int(self.source_tabs.currentIndex())
+        modes = self._modes_for_source(src)
+
+        # Offer jumps to any other available view types for this same source.
+        for kind in ("Actual", "Manifest", "Expected"):
+            if kind not in modes:
+                continue
+            target = modes[kind]
+            if target == raw_mode:
+                continue
+            options.append((f"Show this file in {kind} view", target))
+
+
+        for label, target in options:
+            if target == mode:
+                continue
+            act = QAction(label, self)
+            act.triggered.connect(lambda checked=False, t=target, r=rel, s=mode: self._jump_to_mode_by_rel(t, r, s))
+            menu.addAction(act)
+
         menu.exec(self.tree.viewport().mapToGlobal(pos))
+
 
     def _on_raw_context_menu(self, pos) -> None:
         raw_mode = self.view_mode.currentText().strip()
-        normal_mode = self._normal_mode_for_raw_mode(raw_mode)
-        if normal_mode is None:
-            return
-
         if not self.raw_list.selectedItems():
             return
 
+        rel = self._current_raw_rel()
+        if not rel:
+            QMessageBox.information(self, "No selection", "Select a file first.")
+            return
+
         menu = QMenu(self)
-        act = QAction("Show this file in normal view", self)
-        act.triggered.connect(self.swap_to_normal_view_for_selected)
-        menu.addAction(act)
+
+        options = []
+        src = int(self.source_tabs.currentIndex())
+        modes = self._modes_for_source(src)
+
+        # Offer jumps to any other available view types for this same source.
+        for kind in ("Actual", "Manifest", "Expected"):
+            if kind not in modes:
+                continue
+            target = modes[kind]
+            if target == raw_mode:
+                continue
+            options.append((f"Show this file in {kind} view", target))
+
+
+        for label, target in options:
+            if target == raw_mode:
+                continue
+            act = QAction(label, self)
+            act.triggered.connect(lambda checked=False, t=target, r=rel, s=raw_mode: self._jump_to_mode_by_rel(t, r, s))
+            menu.addAction(act)
+
         menu.exec(self.raw_list.viewport().mapToGlobal(pos))
 
     def _set_combo_item_enabled(self, combo: QComboBox, text: str, enabled: bool) -> None:
@@ -3426,6 +3548,7 @@ class MainWindow(QMainWindow):
     def on_raw_selected(self):
         items = self.raw_list.selectedItems()
         if not items:
+            self.clear_preview("No file selected.")
             return
 
         path_str = items[0].data(Qt.UserRole)
@@ -3496,12 +3619,31 @@ class MainWindow(QMainWindow):
         self.raw_list.hide()
         self.tree.setHeaderLabels(["Title", "id/ref", "kind"])
 
+        top = QTreeWidgetItem(["imsmanifest.xml", "", ""])
+        self.tree.addTopLevelItem(top)
+
+        nodes = getattr(self, "template_tree", None)
+        if not nodes:
+            top.addChild(QTreeWidgetItem(["(Template manifest missing or could not be parsed)", "", ""]))
+            self.tree.expandToDepth(2)
+            return
+
+        def add_node(parent: QTreeWidgetItem, n: ManifestNode):
+            item = QTreeWidgetItem([n.title, n.ref, n.kind])
+            # store best-effort identifierref/id for preview + cross-selection
+            if isinstance(n.ref, str) and n.ref.strip():
+                item.setData(0, Qt.UserRole, n.ref.strip())
+            parent.addChild(item)
+            for ch in getattr(n, "children", []) or []:
+                add_node(item, ch)
+
         try:
-            # template_tree is populated when we unzip the template
-            for top in getattr(self, "template_tree", []) or []:
-                self.tree.addTopLevelItem(top)
+            for n in nodes:
+                add_node(top, n)
         except Exception:
-            self.tree.addTopLevelItem(QTreeWidgetItem(["(Template manifest could not be rendered)", "", ""]))
+            top.addChild(QTreeWidgetItem(["(Template manifest could not be rendered)", "", ""]))
+
+        self.tree.expandToDepth(3)
 
 
     def render_converted_view(self):
@@ -4343,6 +4485,52 @@ class MainWindow(QMainWindow):
     def _set_current_preview_path(self, p: Path | None) -> None:
         self._current_preview_path = p
 
+    def clear_preview(self, message: str | None = None) -> None:
+        """Clear the preview pane and forget the current preview target."""
+        self._set_current_preview_path(None)
+
+        # Reset widget content
+        try:
+            self.html_view.setHtml("")
+        except Exception:
+            pass
+        try:
+            self.text_view.setPlainText("")
+        except Exception:
+            pass
+        try:
+            self.img_label.clear()
+        except Exception:
+            pass
+
+        # Hide all preview renderers
+        try:
+            self.html_view.hide()
+        except Exception:
+            pass
+        if _HAS_QT_PDF and getattr(self, "pdf_view", None) is not None:
+            try:
+                self.pdf_view.hide()
+            except Exception:
+                pass
+            try:
+                if getattr(self, "pdf_doc", None) is not None:
+                    self.pdf_doc.close()
+            except Exception:
+                pass
+        try:
+            self.img_scroll.hide()
+        except Exception:
+            pass
+
+        # Show placeholder
+        placeholder = message or "No file selected."
+        try:
+            self.text_view.setPlainText(placeholder)
+            self.text_view.show()
+        except Exception:
+            pass
+
     def on_right_tab_changed(self, _idx: int) -> None:
         # If user switches to Preview, render current file if there is one.
         preview_host = getattr(self, "preview_host", None)
@@ -4420,8 +4608,34 @@ class MainWindow(QMainWindow):
 
     # ---------- tree selection hook ----------
     def on_tree_selection_changed(self) -> None:
-        # Only meaningful in Expected Manifest.
+        # Always keep move controls in sync (they only enable in Expected Manifest).
         self._sync_move_controls()
+
+        # Auto-clear preview when nothing is selected.
+        try:
+            if not self.tree.selectedItems():
+                self.clear_preview("No file selected.")
+                return
+        except Exception:
+            pass
+
+        # Also allow tree selections to drive the Preview pane in normal views (LMS / Converted / Expected Manifest).
+        mode = self.view_mode.currentText().strip()
+        state = self._active_reader_state_for_mode(mode)
+        if state is None:
+            return
+
+        rel = self._resolve_tree_selection_to_rel(mode)
+        if not rel:
+            return
+
+        p = (state.lms_root / rel).resolve()
+        self._set_current_preview_path(p)
+
+        # If Preview tab is currently visible, render immediately.
+        preview_host = getattr(self, "preview_host", None)
+        if preview_host is not None and self.right_tabs.currentWidget() is preview_host:
+            self._preview_file(p)
 
     # ---------- enable/disable logic ----------
     def _sync_move_controls(self) -> None:
