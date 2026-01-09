@@ -399,11 +399,33 @@ def _pop_find_course_overview(pop_org: ET.Element) -> ET.Element | None:
 
 def _classify_bb_resource(lms_res: ET.Element) -> str:
     """
-    Return one of: page, file, discussion, assessment, question_bank, unknown
+    Return one of: page, file, discussion, assessment, question_bank, non_course, unknown
     """
     rtype = (lms_res.attrib.get("type") or "").strip().lower()
     href = (lms_res.attrib.get("href") or "").strip().lower()
     files = [(f.attrib.get("href") or "").strip().lower() for f in lms_res.findall("{*}file")]
+
+    # Non-course data (rosters, enrollments, grades, etc.)
+    # Labeling-only. Conversion logic remains the same.
+    if any(k in rtype for k in (
+        "membership",
+        "enrollment",
+        "enrolment",
+        "user",
+        "users",
+        "roster",
+        "grade",
+        "gradebook",
+        "attempt",
+        "result",
+        "outcome",
+        "analytics",
+        "log",
+        "audit",
+    )):
+        return "non_course"
+    if any(k in href for k in ("users/", "roster/", "grade", "gradebook")):
+        return "non_course"
 
     if "imsdt_xml" in rtype:
         return "discussion"

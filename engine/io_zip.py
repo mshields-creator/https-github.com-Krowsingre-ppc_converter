@@ -47,3 +47,49 @@ def zip_dir(src_dir: Path, out_zip: Path) -> None:
         for p in files:
             arcname = p.relative_to(src_dir).as_posix()
             z.write(p, arcname)
+
+import tempfile
+import shutil
+
+
+def _pick_manifest_root(extracted_root: Path) -> Path | None:
+    """Return the folder that contains imsmanifest.xml (shallowest match)."""
+    matches: list[tuple[int, Path]] = []
+    for p in extracted_root.rglob("imsmanifest.xml"):
+        try:
+            rel = p.relative_to(extracted_root)
+            depth = len(rel.parts)
+        except Exception:
+            depth = 9999
+        matches.append((depth, p))
+    if not matches:
+        return None
+    matches.sort(key=lambda x: x[0])
+    return matches[0][1].parent
+
+
+def normalize_bb_archive_to_imscc(src_zip: Path, out_imscc: Path, *, work_dir: Path | None = None) -> Path:
+    """Repack a Blackboard archive zip as an .imscc input by ensuring imsmanifest.xml is at the zip root."""
+    src_zip = Path(src_zip)
+    out_imscc = Path(out_imscc)
+
+    if not src_zip.is_file():
+        raise FileNotFoundError(f"File not found: {src_zip}")
+
+    tmp_base = Path(work_dir) if work_dir else Path(tempfile.mkdtemp(prefix="ppc_archive_"))
+    tmp_base.mkdir(parents=True, exist_ok=True)
+    extracted = tmp_base / "extract"
+    if extracted.exists():
+        shutil.rmtree(extracted, ignore_errors=True)
+    extracted.mkdir(parents=True, exist_ok=True)
+
+    try:
+        unzip_to_dir(src_zip, extracted)
+        root = _pick_manifest_root(extracted)
+        if root is None:
+            raise ValueError("Archive does not contain imsmanifest.xml (not an IMSCC-style export).")
+        zip_dir(root, out_imscc)
+        return out_imscc
+    finally:
+        if work_dir is None:
+            shutil.rmtree(tmp_base, ignore_errors=True)

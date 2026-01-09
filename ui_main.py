@@ -3,8 +3,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from pathlib import Path
+
+from engine.logging_seg import SegmentedLogManager, VIEW_STARTUP, VIEW_RUNTIME, VIEW_ERROR
+
+
 import contextlib
 import html as _html
+from html.parser import HTMLParser
 import io
 import json
 import os
@@ -18,7 +24,7 @@ from pathlib import Path
 from xml.dom import minidom
 import xml.etree.ElementTree as ET
 
-from PySide6.QtCore import QObject, QThread, Signal, Qt, QUrl, QSettings, QTimer, QProcess
+from PySide6.QtCore import QObject, QThread, Signal, Qt, QUrl, QSettings, QStandardPaths, QTimer, QProcess
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -752,73 +758,6 @@ class ScanWorker(QObject):
 
 
 
-class _LogRouter:
-    """Tri-log router that matches the original behavior.
-
-    - Startup messages go to Log 1 until startup completes.
-    - Runtime messages go to Log 2 by default.
-    - Error messages go to Log 3 (auto-detected, or explicitly via source="Errors").
-    """
-
-    def __init__(self, startup_edit: QPlainTextEdit, runtime_edit: QPlainTextEdit, errors_edit: QPlainTextEdit):
-        self.startup_edit = startup_edit
-        self.runtime_edit = runtime_edit
-        self.errors_edit = errors_edit
-        self._phase = "startup"  # "startup" or "runtime"
-
-    def set_phase(self, phase: str) -> None:
-        phase = (phase or "").strip().lower()
-        if phase in {"startup", "runtime"}:
-            self._phase = phase
-
-    def appendPlainText(self, text: str, source: str | None = None) -> None:  # noqa: N802
-        if text is None:
-            return
-        msg = str(text)
-
-        def _append(edit: QPlainTextEdit, payload: str) -> None:
-            # Insert a literal blank line between entries (but not before the first entry).
-            try:
-                if edit.toPlainText().strip():
-                    edit.appendPlainText("")
-            except Exception:
-                pass
-            edit.appendPlainText(payload)
-
-        if source:
-            src = source.strip().lower()
-            if src.startswith("start"):
-                _append(self.startup_edit, msg)
-                return
-            if src.startswith("error"):
-                _append(self.errors_edit, msg)
-                return
-            _append(self.runtime_edit, msg)
-            return
-
-        upper = msg.upper()
-        if "TRACEBACK" in upper or "EXCEPTION" in upper or "\nERROR" in upper or upper.strip().startswith("ERROR"):
-            _append(self.errors_edit, msg)
-            return
-
-        if self._phase == "startup":
-            _append(self.startup_edit, msg)
-        else:
-            _append(self.runtime_edit, msg)
-
-    def clear(self) -> None:
-        for e in (self.startup_edit, self.runtime_edit, self.errors_edit):
-            try:
-                e.clear()
-            except Exception:
-                pass
-
-    def blockSignals(self, block: bool) -> None:  # noqa: N802
-        for e in (self.startup_edit, self.runtime_edit, self.errors_edit):
-            try:
-                e.blockSignals(block)
-            except Exception:
-                pass
 
 
 
@@ -844,6 +783,92 @@ class MainWindow(QMainWindow):
             return out.strip()
         except Exception:
             return raw
+
+
+
+    def _markup_to_readable_text(self, raw: str, suf: str) -> str:
+        # Best-effort: strip markup/code and return readable text for preview Webpage mode.
+        raw = raw or ""
+        s = raw.strip()
+        if not s:
+            return ""
+
+        # Prefer real XML text extraction when we know it's XML
+        if suf == ".xml":
+            try:
+                root = ET.fromstring(s)
+                parts: list[str] = []
+                for t in root.itertext():
+                    t = (t or "").strip()
+                    if t:
+                        parts.append(t)
+                return "\n\n".join(parts).strip()
+            except Exception:
+                # Fall back to tag stripping
+                pass
+
+        # HTML/XHTML/DAT or unknown markup: strip tags and ignore script/style
+        try:
+            class _Stripper(HTMLParser):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.parts: list[str] = []
+                    self._skip = False
+
+                def handle_starttag(self, tag: str, attrs) -> None:
+                    tl = (tag or "").lower()
+                    if tl in {"script", "style"}:
+                        self._skip = True
+                        return
+                    if tl in {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6"}:
+                        self.parts.append("\n")
+
+                def handle_endtag(self, tag: str) -> None:
+                    tl = (tag or "").lower()
+                    if tl in {"script", "style"}:
+                        self._skip = False
+                        return
+                    if tl in {"p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6"}:
+                        self.parts.append("\n")
+
+                def handle_data(self, data: str) -> None:
+                    if self._skip:
+                        return
+                    if data:
+                        self.parts.append(data)
+
+            stripper = _Stripper()
+            stripper.feed(s)
+            text = "".join(stripper.parts)
+        except Exception:
+            text = s
+
+        # Unescape entities
+        try:
+            text = _html.unescape(text)
+        except Exception:
+            pass
+
+        # Normalize whitespace and keep paragraph breaks
+        lines = [ln.strip() for ln in (text or "").splitlines()]
+        out: list[str] = []
+        blank_run = 0
+        for ln in lines:
+            if ln:
+                blank_run = 0
+                out.append(ln)
+            else:
+                blank_run += 1
+                if blank_run == 1:
+                    out.append("")
+        return "\n".join(out).strip()
+
+    def _readable_text_to_html(self, text: str) -> str:
+        safe = _html.escape(text or "")
+        safe = safe.replace("\r\n", "\n").replace("\r", "\n")
+        safe = safe.replace("\n\n", "</p><p>")
+        safe = safe.replace("\n", "<br>")
+        return '<div style="font-family: inherit; white-space: normal;"><p>' + safe + "</p></div>"
 
     def _apply_preferences(self, prefs: Preferences) -> None:
         # Save + apply immediately
@@ -873,11 +898,11 @@ class MainWindow(QMainWindow):
 
     def relocate_selected_converted_file(self) -> None:
         mode = self.view_mode.currentText().strip()
-        if mode != "Unzipped view (Converted raw)":
+        if mode != "Unzipped (Converted raw)":
             QMessageBox.information(
                 self,
                 "Not available",
-                "Switch to 'Unzipped view (Converted raw)' to relocate Converted files.",
+                "Switch to 'Unzipped (Converted raw)' to relocate Converted files.",
             )
             return
 
@@ -980,7 +1005,7 @@ class MainWindow(QMainWindow):
 
         try:
             self.load_converted_cartridge(self.out_path_last, out_model=self.out_model)
-            self.view_mode.setCurrentText("Unzipped view (Converted raw)")
+            self.view_mode.setCurrentText("Unzipped (Converted raw)")
             self.render_current_view()
         except Exception:
             tb = traceback.format_exc()
@@ -1551,12 +1576,29 @@ class MainWindow(QMainWindow):
 
     def _open_recent_input(self, path_str: str) -> None:
         p = Path(path_str)
+        try:
+            p = p.resolve()
+        except Exception:
+            pass
+
         if not p.exists():
             QMessageBox.warning(self, "Not found", f"Recent file not found:\n{p}")
-            # Keep it, but allow user to clear from menu
             return
+
         self.lms_path = p
         self.lms_edit.setText(str(p))
+
+        # Keep recent list behavior consistent with manual selection
+        try:
+            self._add_recent_input(p)
+        except Exception:
+            pass
+
+        # Match normal LMS load behavior
+        self._load_lms_into_reader()
+
+        # Auto-build Expected Manifest if possible
+        self._try_auto_build_expected_manifest()
 
     def _refresh_recent_menu(self) -> None:
         menu = getattr(self, "recent_menu", None)
@@ -1697,18 +1739,18 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
-    def _try_auto_build_populi(self) -> None:
-        """If LMS + Template are present, automatically build Populi view and switch to it."""
+    def _try_auto_build_expected_manifest(self) -> None:
+        """If LMS + Template are present, automatically build Expected Manifest and switch to it."""
         if not self.lms_path or not self._effective_template_path():
             return
         try:
             # Build preview + move options + ensure reader states exist
-            self.read_both_build_populi()
-            # Switch to Populi view
-            self.view_mode.setCurrentText("Populi view")
+            self.read_both_build_expected_manifest()
+            # Switch to Expected Manifest
+            self.view_mode.setCurrentText("Expected Manifest")
             self.render_current_view()
         except Exception:
-            # read_both_build_populi already logs + shows modal errors, but keep safe
+            # read_both_build_expected_manifest already logs + shows modal errors, but keep safe
             pass
 
     def _startup_auto_load_locked_template(self) -> None:
@@ -1868,10 +1910,10 @@ class MainWindow(QMainWindow):
         # ... unchanged ...
         view_name = view_name.strip()
 
-        if view_name == "LMS view":
+        if view_name == "LMS":
             if not self.lms_reader_state:
                 return (
-                    "LMS view\n\n"
+                    "LMS\n\n"
                     "Status: Not loaded\n"
                     "Action: Click 'Read LMS'\n"
                 )
@@ -1881,33 +1923,62 @@ class MainWindow(QMainWindow):
                 else "missing"
             )
             return (
-                "LMS view\n\n"
+                "LMS\n\n"
                 f"LMS file: {self.lms_path}\n"
                 f"Unzipped root: {self.lms_reader_state.lms_root}\n"
                 f"Manifest: {manifest}\n"
                 f"Manifest nodes: {len(self.lms_tree)}\n"
                 f"Raw files: {len(self.lms_raw_files)}\n"
             )
-
-        if view_name == "Populi view":
-
-            if (not self.lms_path) or (not self.template_path):
+        if view_name == "Template":
+            if not getattr(self, "template_reader_state", None):
                 return (
-                    "Populi view\n\n"
+                    "Template\n\n"
+                    "Status: Not loaded\n"
+                    "Action: Choose/Load Template\n"
+                )
+            manifest = (
+                "present"
+                if (
+                    self.template_reader_state.manifest_path
+                    and self.template_reader_state.manifest_path.exists()
+                )
+                else "missing"
+            )
+            return (
+                "Template\n\n"
+                f"Template file: {self.template_path}\n"
+                f"Manifest: {manifest}\n"
+                f"Files (unzipped): {len(getattr(self, 'template_raw_files', []) or [])}\n"
+            )
+
+        if view_name == "Expected Manifest":
+
+            if not self.template_path:
+                return (
+                    "Expected Manifest\n\n"
                     "Status: Not ready\n"
-                    "Needs: Import LMS and Populi cartridges (.imscc).\n"
+                    "Needs: Import Template (Populi) Cartridge (.imscc).\n"
+                    "Action: Use the buttons above to load the cartridges. If this persists, use Tools > Force Read .imscc (Input) or contact support.\n"
+                )
+
+            if not self.lms_path:
+                return (
+                    "Expected Manifest\n\n"
+                    "Status: Not ready\n"
+                    "Needs: Import LMS Cartridge (.imscc).\n"
                     "Action: Use the buttons above to load the cartridges. If this persists, use Tools > Force Read .imscc (Input) or contact support.\n"
                 )
 
             if not self.preview_items:
                 return (
-                    "Populi view\n\n"
+                    "Expected Manifest\n\n"
                     "Status: Preview not built\n"
-                    "Action: Run Conversion to build the Populi view. If this persists, use Tools > Force Read .imscc (Input) or contact support.\n"
+                    "Action: Use the buttons above to build the Expected Manifest. If this persists, use Tools > Force Read .imscc (Input) or contact support.\n"
                 )
 
             return (
-                "Populi view\n\n"
+                "Expected Manifest\n\n"
                 f"LMS file: {self.lms_path}\n"
                 f"Template file: {self.template_path}\n"
                 f"Weeks detected: {len(self.pop_week_numbers)}\n"
@@ -1916,17 +1987,17 @@ class MainWindow(QMainWindow):
             )
 
 
-        if view_name == "Converted view":
+        if view_name == "Converted":
             if not self.out_path_last:
                 return (
-                    "Converted view\n\n"
+                    "Converted\n\n"
                     "Status: Not available yet\n"
                     "Action: Run Conversion or Read Converted (.imscc)\n"
                 )
 
             if not self.out_reader_state:
                 return (
-                    "Converted view\n\n"
+                    "Converted\n\n"
                     f"Converted file: {self.out_path_last}\n"
                     "Status: Converted not loaded\n"
                     "Action: Read Converted (.imscc)\n"
@@ -1945,7 +2016,7 @@ class MainWindow(QMainWindow):
                 res_count = 0
 
             return (
-                "Converted view\n\n"
+                "Converted\n\n"
                 f"Converted file: {self.out_path_last}\n"
                 f"Unzipped root: {self.out_reader_state.lms_root}\n"
                 f"Manifest: {manifest}\n"
@@ -1954,45 +2025,45 @@ class MainWindow(QMainWindow):
                 f"Parsed resources: {res_count}\n"
             )
 
-        if view_name == "Unzipped view (LMS raw)":
+        if view_name == "Unzipped (LMS raw)":
             if not self.lms_reader_state:
                 return (
-                    "Unzipped view (LMS raw)\n\n"
+                    "Unzipped (LMS raw)\n\n"
                     "Status: Not loaded\n"
                     "Action: Click 'Read LMS'\n"
                 )
             return (
-                "Unzipped view (LMS raw)\n\n"
+                "Unzipped (LMS raw)\n\n"
                 f"LMS file: {self.lms_path}\n"
                 f"Unzipped root: {self.lms_reader_state.lms_root}\n"
                 f"Raw files: {len(self.lms_raw_files)}\n\n"
                 "Tip: Select a file to preview it. Ctrl+F searches this list.\n"
             )
 
-        if view_name == "Unzipped view (Template raw)":
+        if view_name == "Unzipped (Template raw)":
             if not self.template_reader_state:
                 return (
-                    "Unzipped view (Template raw)\n\n"
+                    "Unzipped (Template raw)\n\n"
                     "Status: Not loaded\n"
                     "Action: Click 'Read Populi Template'\n"
                 )
             return (
-                "Unzipped view (Template raw)\n\n"
+                "Unzipped (Template raw)\n\n"
                 f"Template file: {self.template_path}\n"
                 f"Unzipped root: {self.template_reader_state.lms_root}\n"
                 f"Raw files: {len(self.template_raw_files)}\n\n"
                 "Tip: Select a file to preview it. Ctrl+F searches this list.\n"
             )
 
-        if view_name == "Unzipped view (Converted raw)":
+        if view_name == "Unzipped (Converted raw)":
             if not self.out_reader_state:
                 return (
-                    "Unzipped view (Converted raw)\n\n"
+                    "Unzipped (Converted raw)\n\n"
                     "Status: Not loaded\n"
                     "Action: Run Conversion or Read Converted (.imscc)\n"
                 )
             return (
-                "Unzipped view (Converted raw)\n\n"
+                "Unzipped (Converted raw)\n\n"
                 f"Converted file: {self.out_path_last}\n"
                 f"Unzipped root: {self.out_reader_state.lms_root}\n"
                 f"Raw files: {len(self.out_raw_files)}\n\n"
@@ -2049,6 +2120,7 @@ class MainWindow(QMainWindow):
         self.lms_raw_files: list[Path] = []
         self.template_raw_files: list[Path] = []
         self.lms_tree: list[ManifestNode] = []
+        self.template_tree: list[ManifestNode] = []
 
         self.thread: QThread | None = None
         self.worker: Worker | None = None
@@ -2179,25 +2251,47 @@ class MainWindow(QMainWindow):
             on_close=lambda: self.left_find_bar.setVisible(False),
         )
         left_layout.addWidget(self.left_find_bar)
-
         view_row = QHBoxLayout()
         left_layout.addLayout(view_row)
 
+        # Internal view selector (kept for compatibility with existing code paths that
+        # call self.view_mode.setCurrentText(...)). This is not shown in the UI.
         self.view_mode = QComboBox()
         self.view_mode.addItems(
             [
-                "Populi view",
-                "LMS view",
-                "Converted view",
-                "Unzipped view (LMS raw)",
-                "Unzipped view (Template raw)",
-                "Unzipped view (Converted raw)",
+                "Expected Manifest",
+                "LMS",
+                "Template",
+                "Converted",
+                "Unzipped (LMS raw)",
+                "Unzipped (Template raw)",
+                "Unzipped (Converted raw)",
             ]
         )
         self.view_mode.currentIndexChanged.connect(self.on_view_mode_changed)
+        self.view_mode.hide()
 
-        view_row.addWidget(QLabel("View:"))
-        view_row.addWidget(self.view_mode, 1)
+        # New UI: Source tabs + View type dropdown.
+        self.source_tabs = QTabWidget()
+        self.source_tabs.setDocumentMode(True)
+        self.source_tabs.setTabsClosable(False)
+        self.source_tabs.setMovable(False)
+        self.source_tabs.addTab(QWidget(), "LMS Reader")
+        self.source_tabs.addTab(QWidget(), "Template Reader")
+        self.source_tabs.addTab(QWidget(), "Converted Reader")
+
+        self.view_kind = QComboBox()
+        self.view_kind.addItems(["Actual", "Manifest", "Expected"])
+
+        view_row.addWidget(self.source_tabs, 1)
+        view_row.addWidget(QLabel("View type:"))
+        view_row.addWidget(self.view_kind)
+
+        self.source_tabs.currentChanged.connect(self._on_view_controls_changed)
+        self.view_kind.currentIndexChanged.connect(self._on_view_controls_changed)
+
+        # Initialize to LMS + Manifest
+        self._sync_view_controls_from_mode("LMS")
 
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Title", "id/ref", "kind"])
@@ -2236,7 +2330,11 @@ class MainWindow(QMainWindow):
         sel_layout.addWidget(QLabel("Log:"))
         self.log_view_selector = QComboBox()
         self.log_view_selector.addItems(["Startup", "Runtime", "Errors"])
-        self.log_view_selector.setCurrentText("Runtime")
+        try:
+            s = QSettings(APP_ORG, APP_NAME)
+            self.log_view_selector.setCurrentText(str(s.value("ui/log_view", "Startup")))
+        except Exception:
+            self.log_view_selector.setCurrentText("Startup")
         sel_layout.addWidget(self.log_view_selector, 0)
         sel_layout.addStretch(1)
 
@@ -2249,6 +2347,12 @@ class MainWindow(QMainWindow):
             e = QPlainTextEdit()
             e.setReadOnly(True)
             e.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+            try:
+                # Keep the UI snappy by retaining only the most recent blocks.
+                # Full history is still written to the on-disk log file.
+                e.document().setMaximumBlockCount(2000)
+            except Exception:
+                pass
             return e
 
         self.log_edit_startup = _make_log_edit()
@@ -2268,11 +2372,75 @@ class MainWindow(QMainWindow):
             else:
                 self.log_stack.setCurrentIndex(1)
 
-        self.log_view_selector.currentIndexChanged.connect(_sync_log_stack)
-        _sync_log_stack()
 
-        # Router that existing code writes to via self.log.appendPlainText(...)
-        self.log = _LogRouter(self.log_edit_startup, self.log_edit_runtime, self.log_edit_errors)
+            try:
+                self.log.set_active_view(_view_key(t))
+            except Exception:
+                pass
+
+            try:
+                QSettings(APP_ORG, APP_NAME).setValue("ui/log_view", t)
+            except Exception:
+                pass
+
+        self.log_view_selector.currentIndexChanged.connect(_sync_log_stack)
+
+
+        # Segmented logger (all log routing and persistence lives in engine.logging_seg)
+        self.log = SegmentedLogManager(QSettings(APP_ORG, APP_NAME), LOG_DIR, disk_filename="ppcs_converter.log", parent=self)
+
+        def _view_key(label: str) -> str:
+            t = (label or "").strip().lower()
+            if t == "startup":
+                return VIEW_STARTUP
+            if t == "errors":
+                return VIEW_ERROR
+            return VIEW_RUNTIME
+
+        def _append_to_view(view: str, line: str) -> None:
+            try:
+                if view == VIEW_STARTUP:
+                    self.log_edit_startup.appendPlainText(line.rstrip("\\n"))
+                elif view == VIEW_ERROR:
+                    self.log_edit_errors.appendPlainText(line.rstrip("\\n"))
+                else:
+                    self.log_edit_runtime.appendPlainText(line.rstrip("\\n"))
+            except Exception:
+                pass
+
+        def _clear_view(view: str) -> None:
+            try:
+                if view == VIEW_STARTUP:
+                    self.log_edit_startup.clear()
+                elif view == VIEW_ERROR:
+                    self.log_edit_errors.clear()
+                else:
+                    self.log_edit_runtime.clear()
+            except Exception:
+                pass
+
+        self.log.ui_line_view.connect(_append_to_view)
+        self.log.ui_clear_view.connect(_clear_view)
+
+        # Flush any startup messages gathered during splash (set by app.py) into the Startup log view.
+        try:
+            _app = QApplication.instance()
+            _msgs = _app.property("ppc_startup_messages") if _app is not None else None
+            if _msgs:
+                for _m in _msgs:
+                    try:
+                        self.log.appendPlainText(str(_m), source="Startup")
+                    except Exception:
+                        pass
+                try:
+                    _app.setProperty("ppc_startup_messages", [])
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+
+        _sync_log_stack()
 
         self.right_tabs.addTab(self.log_tab_widget, "Log")
         # Dev menu state (default: log tab visible)
@@ -2347,7 +2515,7 @@ class MainWindow(QMainWindow):
             self.pdf_view.hide()
         self.img_scroll.hide()
         self.text_view.show()
-        self.text_view.setPlainText("Select a file in an Unzipped view to preview it.\n")
+        self.text_view.setPlainText("Select a file in an Unzipped mode to preview it.\n")
 
         self.right_tabs.addTab(self.preview_host, "Preview")
 
@@ -2411,7 +2579,7 @@ class MainWindow(QMainWindow):
 
         # >>> ADD THESE TWO LINES HERE <<<
         viewing_converted_raw = (
-            self.view_mode.currentText().strip() == "Unzipped view (Converted raw)"
+            self.view_mode.currentText().strip() == "Unzipped (Converted raw)"
         )
         self.relocate_out_btn.setEnabled(
             enabled and viewing_converted_raw and self.out_reader_state is not None
@@ -2452,6 +2620,7 @@ class MainWindow(QMainWindow):
                 pass
         self.template_reader_state = None
         self.template_raw_files = []
+        self.template_tree = []
 
     def use_default_template(self) -> None:
         """Use the stored default template (app data)."""
@@ -2467,7 +2636,7 @@ class MainWindow(QMainWindow):
             )
         self._reset_template_reader_state()
         self._refresh_template_ui()
-        self._try_auto_build_populi()
+        self._try_auto_build_expected_manifest()
 
     def choose_alternate_template_for_session(self) -> None:
         """Pick an alternate template for the current session/tab only."""
@@ -2491,7 +2660,7 @@ class MainWindow(QMainWindow):
         self.session_template_override = alt
         self._reset_template_reader_state()
         self._refresh_template_ui()
-        self._try_auto_build_populi()
+        self._try_auto_build_expected_manifest()
 
     def update_stored_default_template_via_dialog(self) -> None:
         """Replace the stored default template in app data, with archive/delete prompt."""
@@ -2550,7 +2719,7 @@ class MainWindow(QMainWindow):
         else:
             self.log.appendPlainText("Stored default template updated.\n")
 
-        self._try_auto_build_populi()
+        self._try_auto_build_expected_manifest()
 
     def open_template_folder(self) -> None:
         try:
@@ -2580,8 +2749,8 @@ class MainWindow(QMainWindow):
 
         self._load_lms_into_reader()
 
-        # If both LMS + Template are available, auto-build Populi view
-        self._try_auto_build_populi()
+        # If both LMS + Template are available, auto-build Expected Manifest
+        self._try_auto_build_expected_manifest()
 
     def choose_template(self):
         # Backward-compat shim: "choose_template" now means selecting a session-only
@@ -2622,7 +2791,7 @@ class MainWindow(QMainWindow):
             self.load_converted_cartridge(imscc, out_model=self.out_model)
             self.log.appendPlainText(f"Converted read complete. Raw files: {len(self.out_raw_files)}\n")
 
-            self.view_mode.setCurrentText("Unzipped view (Converted raw)")
+            self.view_mode.setCurrentText("Unzipped (Converted raw)")
             self.render_current_view()
 
             self.fix_manifest_btn.setEnabled(True)
@@ -2701,6 +2870,7 @@ class MainWindow(QMainWindow):
         self.lms_raw_files = []
         self.template_raw_files = []
         self.lms_tree = []
+        self.template_tree = []
 
         self.out_reader_state = None
         self.out_raw_files = []
@@ -2716,6 +2886,11 @@ class MainWindow(QMainWindow):
             self.view_mode.setCurrentIndex(0)
         finally:
             self.view_mode.blockSignals(False)
+
+        try:
+            self._sync_view_controls_from_mode(self.view_mode.currentText())
+        except Exception:
+            pass
 
         self.raw_list.hide()
         self.tree.show()
@@ -2737,7 +2912,7 @@ class MainWindow(QMainWindow):
             self.pdf_view.hide()
         self.img_scroll.hide()
         self.text_view.show()
-        self.text_view.setPlainText("Select a file in an Unzipped view to preview it.\n")
+        self.text_view.setPlainText("Select a file in an Unzipped mode to preview it.\n")
 
         self.left_find_bar.setVisible(False)
         self.preview_find_bar.setVisible(False)
@@ -2786,11 +2961,21 @@ class MainWindow(QMainWindow):
         if state is None or not state.manifest_path or not state.manifest_path.exists():
             return ({}, {})
 
+        # Cache by ReaderState identity, but invalidate automatically when the
+        # manifest file changes on disk. This matters because features like
+        # "Fix Manifest" edit imsmanifest.xml in-place while keeping the same
+        # ReaderState object alive.
         cache_key = f"_manifest_cache_{id(state)}"
+        cur_mtime = None
+        try:
+            cur_mtime = state.manifest_path.stat().st_mtime_ns
+        except Exception:
+            cur_mtime = None
+
         cached = getattr(self, cache_key, None)
-        if isinstance(cached, tuple) and len(cached) == 2:
-            a, b = cached
-            if isinstance(a, dict) and isinstance(b, dict):
+        if isinstance(cached, tuple) and len(cached) == 3:
+            a, b, m = cached
+            if isinstance(a, dict) and isinstance(b, dict) and m == cur_mtime:
                 return a, b
 
         id_to_href: dict[str, str] = {}
@@ -2842,7 +3027,7 @@ class MainWindow(QMainWindow):
             id_to_href = {}
             href_to_id = {}
 
-        setattr(self, cache_key, (id_to_href, href_to_id))
+        setattr(self, cache_key, (id_to_href, href_to_id, cur_mtime))
         return id_to_href, href_to_id
 
     def _raw_item_index_for_rel(self, rel: str) -> int:
@@ -2920,28 +3105,28 @@ class MainWindow(QMainWindow):
 
     def _active_reader_state_for_mode(self, mode: str) -> ReaderState | None:
         mode = mode.strip()
-        if mode in {"LMS view", "Unzipped view (LMS raw)"}:
+        if mode in {"LMS", "Unzipped (LMS raw)"}:
             return self.lms_reader_state
-        if mode in {"Converted view", "Unzipped view (Converted raw)"}:
+        if mode in {"Converted", "Unzipped (Converted raw)"}:
             return self.out_reader_state
-        if mode in {"Unzipped view (Template raw)"}:
+        if mode in {"Unzipped (Template raw)"}:
             return self.template_reader_state
         return None
 
     def _normal_mode_for_raw_mode(self, raw_mode: str) -> str | None:
         raw_mode = raw_mode.strip()
-        if raw_mode == "Unzipped view (LMS raw)":
-            return "LMS view"
-        if raw_mode == "Unzipped view (Converted raw)":
-            return "Converted view"
+        if raw_mode == "Unzipped (LMS raw)":
+            return "LMS"
+        if raw_mode == "Unzipped (Converted raw)":
+            return "Converted"
         return None  # template raw has no normal mode
 
     def _raw_mode_for_normal_mode(self, normal_mode: str) -> str | None:
         normal_mode = normal_mode.strip()
-        if normal_mode == "LMS view":
-            return "Unzipped view (LMS raw)"
-        if normal_mode == "Converted view":
-            return "Unzipped view (Converted raw)"
+        if normal_mode == "LMS":
+            return "Unzipped (LMS raw)"
+        if normal_mode == "Converted":
+            return "Unzipped (Converted raw)"
         return None
 
     def _resolve_tree_selection_to_rel(self, mode: str) -> str | None:
@@ -3069,8 +3254,90 @@ class MainWindow(QMainWindow):
         menu.addAction(act)
         menu.exec(self.raw_list.viewport().mapToGlobal(pos))
 
+    def _set_combo_item_enabled(self, combo: QComboBox, text: str, enabled: bool) -> None:
+        """Enable/disable a specific QComboBox item by visible text."""
+        try:
+            model = combo.model()
+            for i in range(combo.count()):
+                if combo.itemText(i) == text:
+                    it = model.item(i)
+                    if it is not None:
+                        it.setEnabled(enabled)
+                    break
+        except Exception:
+            pass
+
+    def _sync_view_controls_from_mode(self, mode: str) -> None:
+        """Keep Source tabs + View type in sync with the internal self.view_mode."""
+        mode = (mode or "").strip()
+
+        # Determine source tab + view kind
+        if mode in {"LMS", "Unzipped (LMS raw)", "Expected Manifest"}:
+            src = 0
+            kind = "Manifest" if mode == "LMS" else ("Expected" if mode == "Expected Manifest" else "Actual")
+        elif mode in {"Template", "Unzipped (Template raw)"}:
+            src = 1
+            kind = "Manifest" if mode == "Template" else "Actual"
+        else:
+            src = 2
+            kind = "Manifest" if mode == "Converted" else "Actual"
+
+        # Enable Expected only for LMS source
+        self._set_combo_item_enabled(self.view_kind, "Expected", src == 0)
+
+        # Apply without recursion
+        self.source_tabs.blockSignals(True)
+        self.view_kind.blockSignals(True)
+        try:
+            self.source_tabs.setCurrentIndex(src)
+            self.view_kind.setCurrentText(kind)
+        finally:
+            self.source_tabs.blockSignals(False)
+            self.view_kind.blockSignals(False)
+
+    def _mode_from_view_controls(self) -> str:
+        src = int(self.source_tabs.currentIndex())
+        kind = self.view_kind.currentText().strip()
+
+        if src == 0:  # LMS
+            if kind == "Actual":
+                return "Unzipped (LMS raw)"
+            if kind == "Expected":
+                return "Expected Manifest"
+            return "LMS"
+
+        if src == 1:  # Template
+            if kind == "Actual":
+                return "Unzipped (Template raw)"
+            return "Template"
+
+        # Converted
+        if kind == "Actual":
+            return "Unzipped (Converted raw)"
+        return "Converted"
+
+    def _on_view_controls_changed(self) -> None:
+        """UI handler for Source tabs + View type."""
+        try:
+            # Enable Expected only for LMS.
+            src = int(self.source_tabs.currentIndex())
+            self._set_combo_item_enabled(self.view_kind, "Expected", src == 0)
+
+            # If the user is on a source that doesn't allow Expected, fall back to Manifest.
+            if src != 0 and self.view_kind.currentText().strip() == "Expected":
+                self.view_kind.setCurrentText("Manifest")
+
+            self.view_mode.setCurrentText(self._mode_from_view_controls())
+        except Exception:
+            pass
+
     # ---------- view switching ----------
     def on_view_mode_changed(self):
+        # Keep the new UI controls in sync even when other code paths change view_mode.
+        try:
+            self._sync_view_controls_from_mode(self.view_mode.currentText())
+        except Exception:
+            pass
         self.render_current_view()
         self._sync_move_controls()
 
@@ -3078,9 +3345,9 @@ class MainWindow(QMainWindow):
         mode = self.view_mode.currentText().strip()
 
         if mode in {
-            "Unzipped view (LMS raw)",
-            "Unzipped view (Template raw)",
-            "Unzipped view (Converted raw)",
+            "Unzipped (LMS raw)",
+            "Unzipped (Template raw)",
+            "Unzipped (Converted raw)",
         }:
             self.tree.hide()
             self.raw_list.show()
@@ -3088,7 +3355,7 @@ class MainWindow(QMainWindow):
             self.render_raw_view()
             self._set_log_view_info(self._build_info_for_view(mode))
 
-            self.relocate_out_btn.setEnabled(mode == "Unzipped view (Converted raw)" and self.out_reader_state is not None)
+            self.relocate_out_btn.setEnabled(mode == "Unzipped (Converted raw)" and self.out_reader_state is not None)
             return
 
         self.raw_list.hide()
@@ -3096,19 +3363,25 @@ class MainWindow(QMainWindow):
 
         self.relocate_out_btn.setEnabled(False)
 
-        if mode == "LMS view":
+        if mode == "LMS":
             self.apply_move_btn.setEnabled(False)
             self.render_lms_view()
             self._set_log_view_info(self._build_info_for_view(mode))
             return
 
-        if mode == "Converted view":
+        if mode == "Template":
+            self.apply_move_btn.setEnabled(False)
+            self.render_template_view()
+            self._set_log_view_info(self._build_info_for_view(mode))
+            return
+
+        if mode == "Converted":
             self.apply_move_btn.setEnabled(False)
             self.render_converted_view()
             self._set_log_view_info(self._build_info_for_view(mode))
             return
 
-        self.render_populi_view()
+        self.render_expected_manifest()
         self._sync_move_controls()
         self._set_log_view_info(self._build_info_for_view(mode))
 
@@ -3116,7 +3389,7 @@ class MainWindow(QMainWindow):
         self.raw_list.clear()
         mode = self.view_mode.currentText().strip()
 
-        if mode == "Unzipped view (Template raw)":
+        if mode == "Unzipped (Template raw)":
             if not self.template_reader_state:
                 self.raw_list.addItem("No template loaded. Click Read Populi Template first.")
                 return
@@ -3128,7 +3401,7 @@ class MainWindow(QMainWindow):
                 self.raw_list.addItem(it)
             return
 
-        if mode == "Unzipped view (Converted raw)":
+        if mode == "Unzipped (Converted raw)":
             if not self.out_reader_state:
                 self.raw_list.addItem("No Converted loaded. Run Conversion or Read Converted (.imscc).")
                 return
@@ -3163,7 +3436,7 @@ class MainWindow(QMainWindow):
         self._set_current_preview_path(p)
 
         mode = self.view_mode.currentText().strip()
-        self.relocate_out_btn.setEnabled(mode == "Unzipped view (Converted raw)" and self.out_reader_state is not None)
+        self.relocate_out_btn.setEnabled(mode == "Unzipped (Converted raw)" and self.out_reader_state is not None)
 
         # Keep log history; do not clear on selection.
 
@@ -3180,7 +3453,7 @@ class MainWindow(QMainWindow):
 
     def render_lms_view(self):
         self.tree.clear()
-        self.tree.setHeaderLabels(["LMS view", "identifier", "type"])
+        self.tree.setHeaderLabels(["LMS", "identifier", "type"])
 
         if not self.lms_reader_state:
             self.tree.addTopLevelItem(QTreeWidgetItem(["No LMS export loaded. Click Read LMS first.", "", ""]))
@@ -3209,9 +3482,31 @@ class MainWindow(QMainWindow):
 
         self.tree.expandToDepth(3)
 
+    def render_template_view(self):
+        if not getattr(self, "template_reader_state", None):
+            self.tree.clear()
+            self.tree.show()
+            self.raw_list.hide()
+            self.tree.setHeaderLabels(["Title", "id/ref", "kind"])
+            self.tree.addTopLevelItem(QTreeWidgetItem(["(No template loaded)", "", ""]))
+            return
+
+        self.tree.clear()
+        self.tree.show()
+        self.raw_list.hide()
+        self.tree.setHeaderLabels(["Title", "id/ref", "kind"])
+
+        try:
+            # template_tree is populated when we unzip the template
+            for top in getattr(self, "template_tree", []) or []:
+                self.tree.addTopLevelItem(top)
+        except Exception:
+            self.tree.addTopLevelItem(QTreeWidgetItem(["(Template manifest could not be rendered)", "", ""]))
+
+
     def render_converted_view(self):
         self.tree.clear()
-        self.tree.setHeaderLabels(["Converted view", "identifier", "type"])
+        self.tree.setHeaderLabels(["Converted", "identifier", "type"])
 
         if not self.out_reader_state:
             self.tree.addTopLevelItem(QTreeWidgetItem(["No Converted loaded. Run Conversion or Read Converted (.imscc).", "", ""]))
@@ -3266,8 +3561,8 @@ class MainWindow(QMainWindow):
 
         self.tree.expandToDepth(3)
 
-    def render_populi_view(self):
-        self.tree.setHeaderLabels(["Populi View", "LMS id", "kind"])
+    def render_expected_manifest(self):
+        self.tree.setHeaderLabels(["Expected Manifest", "LMS id", "kind"])
         self.populate_tree()
 
     # ---------- READ actions ----------
@@ -3292,7 +3587,7 @@ class MainWindow(QMainWindow):
             self.lms_tree = parse_manifest_tree(self.lms_reader_state)
 
             # If user is already in LMS raw view, refresh immediately
-            if self.view_mode.currentText().strip() == "Unzipped view (LMS raw)":
+            if self.view_mode.currentText().strip() == "Unzipped (LMS raw)":
                 self.render_current_view()
 
             self.log.appendPlainText(f"LMS loaded. Raw files: {len(self.lms_raw_files)}\n")
@@ -3320,8 +3615,9 @@ class MainWindow(QMainWindow):
         try:
             self.template_reader_state = unzip_to_temp(tpl)
             self.template_raw_files = list_all_files(self.template_reader_state.lms_root)
+            self.template_tree = parse_manifest_tree(self.template_reader_state)
 
-            if self.view_mode.currentText().strip() == "Unzipped view (Template raw)":
+            if self.view_mode.currentText().strip() in {"Unzipped (Template raw)", "Template"}:
                 self.render_current_view()
 
             self.log.appendPlainText(f"Template loaded. Raw files: {len(self.template_raw_files)}\n")
@@ -3367,7 +3663,7 @@ class MainWindow(QMainWindow):
     def read_template_only(self):
         self._load_template_into_reader()
 
-    def read_both_build_populi(self):
+    def read_both_build_expected_manifest(self):
         tpl = self._effective_template_path()
         if not self.lms_path or not tpl:
             QMessageBox.warning(self, "Missing files", "Select a LMS export (.imscc) first.")
@@ -3375,7 +3671,7 @@ class MainWindow(QMainWindow):
 
         self.load_overrides()
 
-        self.log.appendPlainText("Reading both cartridges and building Populi preview structure...\n")
+        self.log.appendPlainText("Reading both cartridges and building Expected Manifest preview structure...\n")
         try:
             pop_weeks, items = build_preview(
                 lms_imscc=self.lms_path,
@@ -3386,7 +3682,7 @@ class MainWindow(QMainWindow):
             self.preview_items = items
             self.populate_move_combo()
 
-            self.log.appendPlainText(f"Populi preview build complete. Populi items: {len(items)}\n")
+            self.log.appendPlainText(f"Expected Manifest preview build complete. Items: {len(items)}\n")
 
             if self.lms_reader_state is None:
                 self.lms_reader_state = unzip_to_temp(self.lms_path)
@@ -3536,8 +3832,8 @@ class MainWindow(QMainWindow):
         return None
 
     def apply_move(self):
-        if self.view_mode.currentText().strip() != "Populi view":
-            QMessageBox.information(self, "Not available", "Moves are only available in Populi view.")
+        if self.view_mode.currentText().strip() != "Expected Manifest":
+            QMessageBox.information(self, "Not available", "Moves are only available in Expected Manifest.")
             return
 
         target_text = self.move_combo.currentText()
@@ -3583,7 +3879,7 @@ class MainWindow(QMainWindow):
         self.redo_btn.setEnabled(True)
 
         self.save_overrides()
-        if self.view_mode.currentText().strip() == "Populi view":
+        if self.view_mode.currentText().strip() == "Expected Manifest":
             self.populate_tree()
         self.log.appendPlainText(f"Undo: restored {len(action.lms_ids)} item(s)")
         self._sync_move_controls()
@@ -3604,7 +3900,7 @@ class MainWindow(QMainWindow):
         self.redo_btn.setEnabled(bool(self.redo_stack))
 
         self.save_overrides()
-        if self.view_mode.currentText().strip() == "Populi view":
+        if self.view_mode.currentText().strip() == "Expected Manifest":
             self.populate_tree()
         self.log.appendPlainText(f"Redo: applied {len(action.lms_ids)} item(s)")
         self._sync_move_controls()
@@ -3753,7 +4049,7 @@ class MainWindow(QMainWindow):
                 pass
 
             self.load_converted_cartridge(target, out_model=self.out_model)
-            self.view_mode.setCurrentText("Unzipped view (Converted raw)")
+            self.view_mode.setCurrentText("Unzipped (Converted raw)")
             self.render_current_view()
 
             QMessageBox.information(
@@ -3880,7 +4176,7 @@ class MainWindow(QMainWindow):
             self.load_converted_cartridge(p, out_model=self.out_model)
             self.log.appendPlainText(f"Converted read complete. Raw files: {len(self.out_raw_files)}\n")
 
-            self.view_mode.setCurrentText("Unzipped view (Converted raw)")
+            self.view_mode.setCurrentText("Unzipped (Converted raw)")
             self.render_current_view()
         except Exception:
             tb = traceback.format_exc()
@@ -4097,33 +4393,19 @@ class MainWindow(QMainWindow):
             self.img_scroll.show()
             return
 
-        # HTML-ish
-        if mode == "Webpage view" and suf in {".html", ".htm", ".xhtml"}:
-            try:
-                html = p.read_text(encoding="utf-8", errors="replace")
-            except Exception:
-                html = ""
-            self.html_view.setHtml(html)
-            self.html_view.show()
-            return
-
-
-        # XML (webpage view): show nicely formatted XML inside a webpage-style viewer
-        if mode == "Webpage view" and suf == ".xml":
+        # Webpage view: show readable text (strip markup) for common markup-like files
+        if mode == "Webpage view" and suf in {".html", ".htm", ".xhtml", ".xml", ".dat"}:
             try:
                 raw = p.read_text(encoding="utf-8", errors="replace")
             except Exception:
                 raw = ""
-            if raw.strip():
-                pretty = self._pretty_xml(raw)
-                escaped = _html.escape(pretty)
-                self.html_view.setHtml(
-                    '<pre style="white-space: pre-wrap; font-family: monospace;">'
-                    + escaped
-                    + "</pre>"
-                )
-                self.html_view.show()
-                return
+            readable = self._markup_to_readable_text(raw, suf)
+            if not readable and (raw or "").strip():
+                readable = (raw or "").strip()
+            self.html_view.setHtml(self._readable_text_to_html(readable))
+            self.html_view.show()
+            return
+
 
         # Default: show as text
         try:
@@ -4138,13 +4420,13 @@ class MainWindow(QMainWindow):
 
     # ---------- tree selection hook ----------
     def on_tree_selection_changed(self) -> None:
-        # Only meaningful in Populi view.
+        # Only meaningful in Expected Manifest.
         self._sync_move_controls()
 
     # ---------- enable/disable logic ----------
     def _sync_move_controls(self) -> None:
-        # Apply Move only works in Populi view, with a target selected, and at least 1 leaf selected.
-        is_pop_view = self.view_mode.currentText().strip() == "Populi view"
+        # Apply Move only works in Expected Manifest, with a target selected, and at least 1 leaf selected.
+        is_pop_view = self.view_mode.currentText().strip() == "Expected Manifest"
         target_ok = self.parse_move_target(self.move_combo.currentText()) is not None
         any_selected = bool(self.selected_lms_ids())
         self.apply_move_btn.setEnabled(is_pop_view and target_ok and any_selected)
