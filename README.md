@@ -1,88 +1,106 @@
-# Portable Populi Cartridge Converter (PPCs)
+PPC Converter (Portable Populi Cartridge Converter)
 
-The **Portable Populi Cartridge Converter** is a utility designed to convert Blackboard course export cartridges into Populi-compatible import cartridges.
+Status: Alpha
 
-Rather than attempting a direct one-to-one translation, PPC restructures Blackboard-exported content to mirror a predefined Populi cartridge template. This ensures that Populi receives files, metadata, and directory structures in a form it can reliably ingest.
+PPC Converter is a desktop application for converting LMS course cartridges into Populi-compatible IMSCC cartridges. It is designed to preserve instructional content while restructuring manifests, resources, and references to align with Populi’s requirements.
 
-The goal of this project is portability, repeatability, and structural accuracy.
+This tool is intended for instructional designers, administrators, and educators migrating courses from other LMS platforms into Populi.
 
----
+Current Capabilities
+Supported Inputs
 
-## What This Tool Does
+LMS IMSCC cartridges
 
-- Reads Blackboard course export cartridges
-- Extracts supported content, files, and metadata
-- Normalizes naming, structure, and references
-- Repackages content to match a predefined Populi import cartridge template
-- Outputs a Populi-ready cartridge suitable for upload
+Blackboard
 
----
+Canvas
 
-## What This Tool Does Not Do
+Brightspace
 
-- It does not attempt to perfectly preserve Blackboard-specific behaviors or layouts
-- It does not replicate Blackboard UI or course flow
-- It does not modify or manage content inside Populi after import
-- It is not a general LMS migration tool
+Blackboard archive exports (.zip) via Tools menu (alpha support)
 
-This tool is specifically designed around known Populi import expectations.
+Output
 
----
+Populi-compatible IMSCC cartridge
 
-## Why This Exists
+Cleaned and normalized manifest
 
-Blackboard and Populi use fundamentally different assumptions about course structure and content organization. Direct imports are not supported between the two platforms.
+Reorganized resource structure
 
-PPC bridges that gap by treating Populi import cartridges as a known target format and reshaping Blackboard exports to match that format as closely as possible.
+Key Features
 
----
+Automatic cartridge unpacking and inspection
 
-## Input and Output
+LMS origin detection via manifest analysis
 
-### Input
+Populi template system with cached startup loading
 
-- Blackboard course export cartridge  
-  File type: `.imscc` (ZIP-based)
+Multi-tab workflow for parallel conversions
 
-### Output
+Manifest preview views:
 
-- Populi-compatible import cartridge  
-  File type: `.imscc` (ZIP-based)
+LMS Manifest
 
-The output cartridge mirrors a pre-prepared Populi template rather than attempting a raw structural translation.
+Populi Manifest
 
----
+Raw file structure
 
-## Design Philosophy
+Human-readable preview mode that strips markup from XML, HTML, DAT, and similar files
 
-- Deterministic output
-- Explicit structure over heuristic guessing
-- Template-driven conversion
-- Portable execution without external system dependencies where possible
+Structured logging:
 
----
+Startup
 
-## Status
+Runtime
 
-This project is under active development.
+Error
 
-Not all Blackboard content types are supported yet, and some elements may require manual review after import.
+Duplicate file detection with tagging and logging
 
----
+Separation and labeling of non-course data:
 
-## Intended Users
+Student data
 
-- Developers
-- Instructional technologists
-- Institutions migrating content from Blackboard to Populi
-- Anyone needing a repeatable, inspectable conversion process
+Grades
 
----
+Notes and metadata
 
-## Disclaimer
+Persistent preferences and recent files tracking
 
-Populi and Blackboard are third-party platforms.
+PyInstaller-ready desktop packaging for Windows and macOS
 
-This project is not affiliated with, endorsed by, or supported by either company.
+Application Status: Alpha
 
-Use at your own discretion and always validate imported content inside Populi before publishing courses.
+PPC Converter is currently in Alpha.
+
+This means:
+
+Core conversion logic is functional
+
+Major features are present
+
+Edge cases and UI refinements are still in progress
+
+Backward compatibility is not guaranteed between alpha releases
+
+Use on production course data only after verification.
+
+What Is Not Finished Yet
+
+Full Blackboard archive export conversion
+
+UI-based duplicate resolution workflow
+
+Crash recovery and session resume
+
+Batch conversion interface
+
+Preview side-by-side text and code views
+
+License
+
+Apache License 2.0
+
+Disclaimer
+
+This project is not affiliated with Populi or any LMS vendor.
