@@ -18,12 +18,16 @@ from .convert_core import (
     _resource_map,
     _classify_bb_resource,
     WEEK_LABELED,
+    WEEK_HEAD,
     _is_item,
+    _pop_find_course_overview,
+    _course_overview_label_nodes,
 )
 
 # A "destination" in the Expected Manifest tree.
 # week_num: None means Course Overview
-# section: one of Pages, Assignments, Discussions, Files, Overview, Lecture Resources, Summary, Unknown
+# section: coarse bucket name (Weeks) or 'Course Overview'
+# label: optional finer destination for Course Overview (template child title)
 @dataclass(frozen=True)
 class PreviewItem:
     title: str
@@ -31,6 +35,7 @@ class PreviewItem:
     kind: str
     week_num: int | None
     section: str
+    label: str | None
     source_bucket: str  # ROOT / INTERACTIVE / INDIRECT / other
 
 
@@ -38,14 +43,33 @@ _WEEK_IN_TITLE = re.compile(r"\bweek\s*(\d+)\b", re.IGNORECASE)
 
 
 def _pop_week_numbers(pop_org: ET.Element) -> list[int]:
+    """Return week numbers present in the Populi template organization.
+
+    Accept both labeled and unlabeled Week titles (Week 1, Week 1: ..., Week 1 - ...).
+    """
     out: list[int] = []
     for it in pop_org.iter():
         if not _is_item(it):
             continue
         t = _title_text(it)
+        if not t:
+            continue
+
         m = WEEK_LABELED.match(t)
         if m:
-            out.append(int(m.group(1)))
+            try:
+                out.append(int(m.group(1)))
+            except Exception:
+                pass
+            continue
+
+        m2 = WEEK_HEAD.match(t)
+        if m2:
+            try:
+                out.append(int(m2.group(1)))
+            except Exception:
+                pass
+
     return sorted(set(out))
 
 
@@ -78,10 +102,11 @@ def build_preview(
     lms_imscc: Path,
     pop_template_imscc: Path | None = None,
     logger=print,
-) -> tuple[list[int], list[PreviewItem]]:
+) -> tuple[list[int], list[str], list[PreviewItem]]:
     """
     Returns:
       - pop_week_numbers: from the template, for the Move-to dropdown
+      - course_overview_labels: labels that exist directly under Course Overview in the template
       - items: a flat list of PreviewItem entries, bucketed with "messy but honest" coverage
     """
     work_dir = Path(tempfile.mkdtemp(prefix="lms2pop_preview_"))
@@ -114,6 +139,14 @@ def build_preview(
 
         pop_weeks = _pop_week_numbers(pop_org)
 
+        pop_course_overview = _pop_find_course_overview(pop_org)
+        co_labels: list[str] = []
+        if pop_course_overview is not None:
+            co_labels = [t for t in (_title_text(c) for c in _item_children(pop_course_overview)) if t]
+
+        pop_co = _pop_find_course_overview(pop_org)
+        course_overview_labels = list(_course_overview_label_nodes(pop_co).keys()) if pop_co is not None else []
+
         lms_root_item = _bb_section_root(lms_org, "ROOT")
         lms_interactive_item = _bb_section_root(lms_org, "INTERACTIVE")
         lms_indirect_item = _bb_section_root(lms_org, "INDIRECT")
@@ -137,6 +170,7 @@ def build_preview(
                 kind=kind,
                 week_num=week_num,
                 section=section,
+                label=None,
                 source_bucket=bucket,
             ))
 
@@ -288,7 +322,7 @@ def build_preview(
                 bucket="ROOT",
             )
 
-        return pop_weeks, items
+        return pop_weeks, course_overview_labels, items
 
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)

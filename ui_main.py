@@ -37,6 +37,8 @@ from PySide6.QtGui import (
     QShortcut,
     QTextCursor,
     QTextDocument,
+    QPainter,
+    QPen
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -98,6 +100,11 @@ class Preferences:
     converted_naming_mode: str = "from_input"  # "from_input" or "fixed"
     fixed_converted_name: str = "converted.imscc"
     dev_mode: bool = False
+    
+    # Session autosave
+    autosave_enabled: bool = False
+    autosave_interval_minutes: int = 5
+
 
 
 class PreferencesDialog(QDialog):
@@ -189,6 +196,34 @@ class PreferencesDialog(QDialog):
             self.dev_mode_cb.setChecked(False)
         self.dev_mode_cb.stateChanged.connect(self._mark_dirty)
         layout.addRow(self.dev_mode_cb)
+
+        # Session autosave
+        self.autosave_cb = QCheckBox("Enable session autosave")
+        try:
+            self.autosave_cb.setChecked(bool(getattr(self._initial_prefs, 'autosave_enabled', False)))
+        except Exception:
+            self.autosave_cb.setChecked(False)
+        self.autosave_cb.toggled.connect(self._mark_dirty)
+        layout.addRow(self.autosave_cb)
+
+        self.autosave_interval_combo = QComboBox()
+        self.autosave_interval_combo.addItems(['1', '2', '5', '10', '15', '30'])
+        try:
+            cur_min = int(getattr(self._initial_prefs, 'autosave_interval_minutes', 5) or 5)
+        except Exception:
+            cur_min = 5
+        if str(cur_min) in [self.autosave_interval_combo.itemText(i) for i in range(self.autosave_interval_combo.count())]:
+            self.autosave_interval_combo.setCurrentText(str(cur_min))
+        else:
+            self.autosave_interval_combo.setCurrentText('5')
+        self.autosave_interval_combo.currentIndexChanged.connect(self._mark_dirty)
+        layout.addRow('Autosave interval (minutes):', self.autosave_interval_combo)
+
+        def _sync_autosave_enabled() -> None:
+            self.autosave_interval_combo.setEnabled(self.autosave_cb.isChecked())
+
+        self.autosave_cb.toggled.connect(_sync_autosave_enabled)
+        _sync_autosave_enabled()
 
         # Prompts / review UX
         self.prompt_dupes_cb = QCheckBox("Prompt to review potential duplicate resources")
@@ -356,6 +391,8 @@ class PreferencesDialog(QDialog):
             converted_naming_mode=converted_naming_mode,
             fixed_converted_name=fixed_name,
             dev_mode=self.dev_mode_cb.isChecked(),
+            autosave_enabled=self.autosave_cb.isChecked(),
+            autosave_interval_minutes=int(self.autosave_interval_combo.currentText() or '5'),
         )
 
     def _emit_applied(self) -> None:
@@ -373,6 +410,10 @@ class PreferencesDialog(QDialog):
 
 
 def load_preferences() -> Preferences:
+    """Load persisted preferences.
+
+    All accessibility-related options were removed by request.
+    """
     s = QSettings(APP_ORG, APP_NAME)
     return Preferences(
         theme_mode=str(s.value("prefs/theme_mode", "system")),
@@ -390,7 +431,19 @@ def load_preferences() -> Preferences:
         converted_naming_mode=str(s.value("prefs/converted_naming_mode", "from_input")),
         fixed_converted_name=str(s.value("prefs/fixed_converted_name", "converted.imscc")),
         dev_mode=bool(int(str(s.value("prefs/dev_mode", "0")))),
+        autosave_enabled=bool(int(str(s.value('prefs/autosave_enabled', '0')))),
+        autosave_interval_minutes=int(str(s.value('prefs/autosave_interval_minutes', '5'))),
     )
+
+
+
+
+
+
+
+
+    
+
 
 
 def save_preferences(p: Preferences) -> None:
@@ -408,148 +461,100 @@ def save_preferences(p: Preferences) -> None:
     s.setValue("prefs/converted_naming_mode", p.converted_naming_mode)
     s.setValue("prefs/fixed_converted_name", p.fixed_converted_name)
     s.setValue("prefs/dev_mode", "1" if getattr(p, "dev_mode", False) else "0")
+    s.setValue('prefs/autosave_enabled', '1' if getattr(p, 'autosave_enabled', False) else '0')
+    s.setValue('prefs/autosave_interval_minutes', str(int(getattr(p, 'autosave_interval_minutes', 5) or 5)))
 def apply_theme(app: QApplication, mode: str) -> None:
-    # Always clear styles first so previous theme styles don't leak
-    app.setStyleSheet("")
+    """Apply theme in a way that keeps selection highlighting stable.
 
-    # Helper: keep menus + comboboxes readable regardless of palette quirks
-    def set_menu_styles(bg: str, fg: str, sel_bg: str, sel_fg: str, border: str) -> None:
-        app.setStyleSheet(f"""
-            QMenuBar {{
-                background-color: {bg};
-                color: {fg};
-            }}
-            QMenuBar::item {{
-                background: transparent;
-                padding: 4px 10px;
-                color: {fg};
-            }}
-            QMenuBar::item:selected {{
-                background-color: {sel_bg};
-                color: {sel_fg};
-            }}
+    Lock rules:
+      - Do not use global stylesheets (they can break selection + native widgets on Windows).
+      - Force the Fusion style so palette selection colors apply consistently.
+      - Always set both Active and Inactive Highlight roles so selection stays visible.
+    """
+    if app is None:
+        return
 
-            QMenu {{
-                background-color: {bg};
-                color: {fg};
-                border: 1px solid {border};
-            }}
-            QMenu::item {{
-                padding: 6px 18px;
-                color: {fg};
-                background: transparent;
-            }}
-            QMenu::item:selected {{
-                background-color: {sel_bg};
-                color: {sel_fg};
-            }}
-            QMenu::separator {{
-                height: 1px;
-                background: {border};
-                margin: 4px 8px;
-            }}
-            QMenu::item:disabled {{
-                color: #8a8a8a;
-            }}
+    # Hard lock: never allow an app-wide stylesheet to persist.
+    try:
+        if app.styleSheet():
+            app.setStyleSheet("")
+    except Exception:
+        pass
 
-            /* --- QComboBox (dropdowns) --- */
-            QComboBox {{
-                background-color: {bg};
-                color: {fg};
-                border: 1px solid {border};
-                padding: 4px 8px;
-            }}
-            QComboBox::drop-down {{
-                border-left: 1px solid {border};
-                width: 26px;
-            }}
-            QComboBox QAbstractItemView {{
-                background-color: {bg};
-                color: {fg};
-                selection-background-color: {sel_bg};
-                selection-color: {sel_fg};
-                border: 1px solid {border};
-            }}
-        """)
+    # Hard lock: force Fusion for consistent palette behavior across platforms.
+    try:
+        if (app.style() is None) or (str(app.style().objectName()).lower() != "fusion"):
+            app.setStyle("Fusion")
+    except Exception:
+        pass
 
     mode = (mode or "system").strip().lower()
 
-    if mode == "dark":
-        p = QPalette()
-        p.setColor(QPalette.Window, QColor(30, 30, 30))
-        p.setColor(QPalette.WindowText, QColor(220, 220, 220))
-        p.setColor(QPalette.Base, QColor(20, 20, 20))
-        p.setColor(QPalette.AlternateBase, QColor(35, 35, 35))
-        p.setColor(QPalette.Text, QColor(220, 220, 220))
-        p.setColor(QPalette.Button, QColor(45, 45, 45))
-        p.setColor(QPalette.ButtonText, QColor(220, 220, 220))
-        p.setColor(QPalette.Highlight, QColor(70, 110, 160))
-        p.setColor(QPalette.HighlightedText, QColor(255, 255, 255))
-        app.setPalette(p)
+    def _luma(c: QColor) -> float:
+        # Relative luminance-ish (good enough for light/dark guess).
+        return 0.2126 * c.red() + 0.7152 * c.green() + 0.0722 * c.blue()
 
-        set_menu_styles(
-            bg="#2d2d2d",
-            fg="#f0f0f0",
-            sel_bg="#465f7a",
-            sel_fg="#ffffff",
-            border="#666666",
-        )
+    def _set_selection(pal: QPalette, bg: QColor, fg: QColor) -> None:
+        # Set both Active and Inactive so selection remains visible when focus moves.
+        for grp in (QPalette.Active, QPalette.Inactive):
+            pal.setColor(grp, QPalette.Highlight, bg)
+            pal.setColor(grp, QPalette.HighlightedText, fg)
+
+    if mode == "dark":
+        pal = QPalette()
+        pal.setColor(QPalette.Window, QColor(30, 30, 30))
+        pal.setColor(QPalette.WindowText, QColor(220, 220, 220))
+        pal.setColor(QPalette.Base, QColor(20, 20, 20))
+        pal.setColor(QPalette.AlternateBase, QColor(35, 35, 35))
+        pal.setColor(QPalette.Text, QColor(220, 220, 220))
+        pal.setColor(QPalette.Button, QColor(45, 45, 45))
+        pal.setColor(QPalette.ButtonText, QColor(220, 220, 220))
+        pal.setColor(QPalette.ToolTipBase, QColor(45, 45, 45))
+        pal.setColor(QPalette.ToolTipText, QColor(240, 240, 240))
+        pal.setColor(QPalette.Link, QColor(120, 170, 255))
+        pal.setColor(QPalette.LinkVisited, QColor(180, 120, 255))
+
+        # Opposite selection: light highlight on dark theme.
+        _set_selection(pal, QColor(230, 230, 230), QColor(20, 20, 20))
+
+        app.setPalette(pal)
         return
 
-    # Light/System
-    app.setPalette(QApplication.style().standardPalette())
-    set_menu_styles(
-        bg="#f2f2f2",
-        fg="#111111",
-        sel_bg="#cfe3ff",
-        sel_fg="#000000",
-        border="#bdbdbd",
-    )
+    if mode == "light":
+        pal = QPalette()
+        pal.setColor(QPalette.Window, QColor(245, 245, 245))
+        pal.setColor(QPalette.WindowText, QColor(20, 20, 20))
+        pal.setColor(QPalette.Base, QColor(255, 255, 255))
+        pal.setColor(QPalette.AlternateBase, QColor(240, 240, 240))
+        pal.setColor(QPalette.Text, QColor(20, 20, 20))
+        pal.setColor(QPalette.Button, QColor(245, 245, 245))
+        pal.setColor(QPalette.ButtonText, QColor(20, 20, 20))
+        pal.setColor(QPalette.ToolTipBase, QColor(255, 255, 255))
+        pal.setColor(QPalette.ToolTipText, QColor(20, 20, 20))
+        pal.setColor(QPalette.Link, QColor(0, 102, 204))
+        pal.setColor(QPalette.LinkVisited, QColor(102, 0, 153))
 
-    # Subtle depth only for buttons in Light/System.
-    # Qt stylesheets don't support box-shadow, so use a gentle gradient + border.
-    app.setStyleSheet(app.styleSheet() + """
-        QPushButton {
-            background-color: #f5f5f5;
-            color: #000000;
-            border: 1px solid #bcbcbc;
-            border-radius: 4px;
-            padding: 6px 12px;
+        # Opposite selection: dark highlight on light theme.
+        _set_selection(pal, QColor(40, 40, 40), QColor(255, 255, 255))
 
-            background-image: qlineargradient(
-                x1:0, y1:0,
-                x2:0, y2:1,
-                stop:0 #ffffff,
-                stop:1 #eaeaea
-            );
-        }
+        app.setPalette(pal)
+        return
 
-        QPushButton:hover {
-            background-image: qlineargradient(
-                x1:0, y1:0,
-                x2:0, y2:1,
-                stop:0 #ffffff,
-                stop:1 #e0e0e0
-            );
-        }
+    # System: start from standard palette, then flip selection opposite the window brightness.
+    pal = QApplication.style().standardPalette()
+    try:
+        win_bg = pal.color(QPalette.Window)
+        is_light = _luma(win_bg) >= 140.0
+    except Exception:
+        is_light = True
 
-        QPushButton:pressed {
-            background-image: qlineargradient(
-                x1:0, y1:0,
-                x2:0, y2:1,
-                stop:0 #e0e0e0,
-                stop:1 #ffffff
-            );
-            border-color: #a8a8a8;
-        }
+    if is_light:
+        _set_selection(pal, QColor(40, 40, 40), QColor(255, 255, 255))
+    else:
+        _set_selection(pal, QColor(230, 230, 230), QColor(20, 20, 20))
 
-        QPushButton:disabled {
-            background-image: none;
-            background-color: #e6e6e6;
-            color: #9a9a9a;
-            border-color: #d0d0d0;
-        }
-    """)
+    app.setPalette(pal)
+
 
 # -----------------------------
 # Portable sandbox paths (PPC)
@@ -574,6 +579,7 @@ LOG_DIR = DATA_DIR / "logs"
 WORK_DIR = DATA_DIR / "work"
 EXPORTS_DIR = DATA_DIR / "exports"
 OVERRIDES_DIR = DATA_DIR / "overrides"
+SESSIONS_DIR = DATA_DIR / "sessions"
 
 TEMPLATES_DIR = APP_DIR / "templates"
 
@@ -699,6 +705,21 @@ class Worker(QObject):
                 logger=logger,
             )
 
+
+            # Post-export Populi fixes (hard-coded, no template runtime dependency)
+            try:
+                if _populi_emit_template_schema(self.out_path, self.overrides_path):
+                    self.log.emit("Post-export fix: emitted Populi template schema and referenced all resources.\n")
+            except Exception:
+                pass
+
+            try:
+                if _populi_normalize_package_structure(self.out_path):
+                    self.log.emit("Post-export fix: normalized package to Populi folders (html/, discussions/, files/).\n")
+            except Exception:
+                pass
+
+
             self.done_model.emit(out_model)
             self.done.emit(str(self.out_path))
         except Exception:
@@ -763,6 +784,133 @@ class ScanWorker(QObject):
 
 
 class MainWindow(QMainWindow):
+
+
+    def _build_export_overview_text(self, export_format: str, out_path, total_input_files: int) -> str:
+        """Readable export summary (no full file paths)."""
+        import re as _re
+        from pathlib import Path as _Path
+
+        try:
+            out_name = _Path(out_path).name
+            out_folder = str(_Path(out_path).resolve().parent)
+        except Exception:
+            out_name = str(out_path)
+            out_folder = ""
+
+        try:
+            in_name = _Path(self.lms_path).name if getattr(self, "lms_path", None) else "(none)"
+        except Exception:
+            in_name = "(none)"
+
+        def _parse_week(v):
+            try:
+                if v is None:
+                    return None
+                if isinstance(v, int):
+                    return v if v > 0 else None
+                s = str(v).strip()
+                if not s:
+                    return None
+                m = _re.search(r"(?:^|\b)week\s*(\d+)(?:\b|$)", s, _re.IGNORECASE)
+                if m:
+                    w = int(m.group(1))
+                    return w if w > 0 else None
+                if s.isdigit():
+                    w = int(s)
+                    return w if w > 0 else None
+            except Exception:
+                return None
+            return None
+
+        # Weeks in term
+        weeks = []
+        try:
+            for w in (getattr(self, "pop_week_numbers", None) or []):
+                pw = _parse_week(w)
+                if pw is not None:
+                    weeks.append(pw)
+        except Exception:
+            pass
+        if not weeks:
+            try:
+                for pi in (getattr(self, "preview_items", None) or []):
+                    pw = _parse_week(getattr(pi, "week_num", None))
+                    if pw is not None:
+                        weeks.append(pw)
+            except Exception:
+                pass
+        week_count = max(weeks) if weeks else 0
+
+        # Placement counts
+        known_week_sections = {"Overview", "Lecture Resources", "Discussions", "Assignments", "Summary"}
+        known_course_sections = {"Course Overview", "Pages", "Assignments", "Discussions", "Files", "Overview", "Lecture Resources", "Summary"}
+
+        assigned_week = 0
+        assigned_course = 0
+        unclaimed = 0
+        duplicates = 0
+        kind_counts = {}
+
+        items = list(getattr(self, "preview_items", None) or [])
+        for raw in items:
+            try:
+                it = self._apply_overrides_to_item(raw)
+            except Exception:
+                it = raw
+
+            kind = str(getattr(it, "kind", "") or "").strip() or "unknown"
+            kind_counts[kind] = kind_counts.get(kind, 0) + 1
+
+            sb = str(getattr(it, "source_bucket", "") or "").strip().lower()
+            if sb == "duplicates":
+                duplicates += 1
+
+            wk = getattr(it, "week_num", None)
+            sec = str(getattr(it, "section", "") or "").strip()
+
+            if wk is None:
+                if sec in known_course_sections:
+                    assigned_course += 1
+                else:
+                    unclaimed += 1
+            else:
+                pw = _parse_week(wk)
+                if pw is not None and sec in known_week_sections:
+                    assigned_week += 1
+                else:
+                    unclaimed += 1
+
+        lines = []
+        lines.append("Export")
+        lines.append(f"  Format: {export_format}")
+        lines.append(f"  Output File: {out_name}")
+        if out_folder:
+            lines.append(f"  Output Folder: {out_folder}")
+
+        lines.append("")
+        lines.append("Input")
+        lines.append(f"  Cartridge: {in_name}")
+        lines.append(f"  Total Input Files: {total_input_files}")
+
+        lines.append("")
+        lines.append("Course Structure")
+        lines.append(f"  Weeks In Term: {week_count}")
+
+        lines.append("")
+        lines.append("Placement Summary")
+        lines.append(f"  Assigned To Weeks: {assigned_week}")
+        lines.append(f"  Assigned To Course Overview: {assigned_course}")
+        lines.append(f"  Unclaimed: {unclaimed}")
+        lines.append(f"  Duplicates Flagged: {duplicates}")
+
+        if kind_counts:
+            lines.append("")
+            lines.append("Content Types")
+            for k in sorted(kind_counts.keys()):
+                lines.append(f"  {k}: {kind_counts[k]}")
+
+        return "\n".join(lines)
     # ---------- XML + DOCX helpers ----------
     def _pretty_xml(self, raw: str) -> str:
         s = raw.strip()
@@ -877,6 +1025,12 @@ class MainWindow(QMainWindow):
         save_preferences(self.prefs)
         apply_theme(QApplication.instance(), self.prefs.theme_mode)
 
+        # Apply autosave settings immediately
+        try:
+            self._configure_autosave_timer()
+        except Exception:
+            pass
+
         # Template selection is managed via the Template menu (stored default in app data
         # with optional session override). Preferences no longer auto-apply a locked template.
         try:
@@ -892,6 +1046,11 @@ class MainWindow(QMainWindow):
         # Apply dev-mode related UI (menu visibility + log tab enforcement)
         try:
             self._apply_dev_mode_from_prefs()
+        except Exception:
+            pass
+
+        try:
+            self._configure_autosave_timer()
         except Exception:
             pass
 
@@ -1128,6 +1287,28 @@ class MainWindow(QMainWindow):
         # -------- File --------
         file_menu = menubar.addMenu("File")
 
+        # Session
+        act_load_sess = QAction("Load Session...", self)
+        act_load_sess.setShortcut("Ctrl+O")
+        act_load_sess.triggered.connect(self.load_session_dialog)
+        file_menu.addAction(act_load_sess)
+
+        act_load_autosave = QAction("Load Last Autosave", self)
+        act_load_autosave.triggered.connect(self.load_last_autosave)
+        file_menu.addAction(act_load_autosave)
+
+        act_save_sess = QAction("Save Session", self)
+        act_save_sess.setShortcut("Ctrl+S")
+        act_save_sess.triggered.connect(self.save_session)
+        file_menu.addAction(act_save_sess)
+
+        act_save_sess_as = QAction("Save Session As...", self)
+        act_save_sess_as.setShortcut("Ctrl+Shift+S")
+        act_save_sess_as.triggered.connect(self.save_session_as)
+        file_menu.addAction(act_save_sess_as)
+
+        file_menu.addSeparator()
+
         act_prefs = QAction("Preferences...", self)
         act_prefs.triggered.connect(self.open_preferences)
         file_menu.addAction(act_prefs)
@@ -1143,37 +1324,8 @@ class MainWindow(QMainWindow):
         file_menu.addAction(act_exit)
 
         # -------- Template --------
-        template_menu = menubar.addMenu("Template")
+        # Template menu removed (no template runtime dependency)
 
-        self.act_tmpl_use_default = QAction("Use Default Template", self)
-        self.act_tmpl_use_default.setCheckable(True)
-        self.act_tmpl_use_default.triggered.connect(self.use_default_template)
-
-        self.act_tmpl_use_alternate = QAction("Use Alternate Template for This Session...", self)
-        self.act_tmpl_use_alternate.setCheckable(True)
-        self.act_tmpl_use_alternate.triggered.connect(self.choose_alternate_template_for_session)
-
-        self._tmpl_group = QActionGroup(self)
-        self._tmpl_group.setExclusive(True)
-        self._tmpl_group.addAction(self.act_tmpl_use_default)
-        self._tmpl_group.addAction(self.act_tmpl_use_alternate)
-
-        template_menu.addAction(self.act_tmpl_use_default)
-        template_menu.addAction(self.act_tmpl_use_alternate)
-
-        template_menu.addSeparator()
-
-        act_update_default = QAction("Update Stored Default Template...", self)
-        act_update_default.triggered.connect(self.update_stored_default_template_via_dialog)
-        template_menu.addAction(act_update_default)
-
-        template_menu.addSeparator()
-
-        act_open_folder = QAction("Open Template Folder", self)
-        act_open_folder.triggered.connect(self.open_template_folder)
-        template_menu.addAction(act_open_folder)
-
-        # -------- Tools --------
         tools_menu = menubar.addMenu("Tools")
 
         act_video_scan = QAction("Scan Video Links", self)
@@ -1826,62 +1978,8 @@ class MainWindow(QMainWindow):
 
 
     def _startup_apply_locked_template(self) -> None:
-        """Initialize the stored default template on startup (app data).
-
-        If app.py preloaded/unzipped a locked template during the splash screen, reuse that
-        reader state here so the Template Reader is immediately populated.
-        """
-        # 1) Prefer preloaded locked template (if present)
-        try:
-            app = QApplication.instance()
-            pre = None
-            if app is not None:
-                pre = app.property("ppc_preloaded_template")
-                # clear so we do not reuse stale state across windows/sessions
-                app.setProperty("ppc_preloaded_template", None)
-
-            if isinstance(pre, dict) and pre.get("ok") and pre.get("reader_state") is not None:
-                try:
-                    self.template_path = Path(str(pre.get("path") or "")).expanduser()
-                except Exception:
-                    self.template_path = None
-
-                self.session_template_override = None
-                self.template_reader_state = pre["reader_state"]
-                self.template_raw_files = list(pre.get("raw_files") or [])
-                try:
-                    self.template_tree = parse_manifest_tree(self.template_reader_state)
-                except Exception:
-                    self.template_tree = None
-
-                self._refresh_template_ui()
-                self.log.appendPlainText(
-                    f"Startup: reused preloaded Populi template. Raw files: {len(self.template_raw_files)}"
-                )
-                return
-        except Exception:
-            # If preload reuse fails, fall back to stored default template below.
-            pass
-
-        # 2) Fallback: ensure stored default exists and update UI/menu state.
-        try:
-            self.template_path = get_default_populi_template_path()
-            self.session_template_override = None
-            self._refresh_template_ui()
-        except Exception as e:
-            self.template_path = None
-            self.session_template_override = None
-            try:
-                self._show_nonmodal_warning(
-                    "Default template missing",
-                    f"Could not initialize the stored default template.\n\n{e}",
-                )
-            except Exception:
-                pass
-
-
-    def _scanner_script_path(self) -> Path:
-        return TOOLS_DIR / "scan_video_links.py"
+        """No-op: templates are not used at runtime."""
+        return
 
     def _start_video_scan(self, target: Path, label: str) -> None:
         script = self._scanner_script_path()
@@ -2186,11 +2284,22 @@ class MainWindow(QMainWindow):
         self.session_template_override: Path | None = None
 
         self.pop_week_numbers: list[int] = []
+        self.course_overview_labels: list[str] = []
         self.preview_items: list[PreviewItem] = []
 
         self.overrides: dict[str, dict] = {}
         self.undo_stack: list[MoveAction] = []
         self.redo_stack: list[MoveAction] = []
+
+        # ---------- session persistence ----------
+        self.session_path: Path | None = None
+        self.session_dirty: bool = False
+        self._last_session_save_kind: str | None = None  # 'manual' or 'autosave'
+        self._last_session_save_iso: str | None = None
+
+        self.autosave_timer = QTimer(self)
+        self.autosave_timer.setSingleShot(False)
+        self.autosave_timer.timeout.connect(self._on_autosave_timer)
 
         self.lms_reader_state: ReaderState | None = None
         self.template_reader_state: ReaderState | None = None
@@ -2232,6 +2341,15 @@ class MainWindow(QMainWindow):
 
         root = QWidget()
         self.setCentralWidget(root)
+
+        # Configure autosave timer after UI is ready
+        try:
+            self._configure_autosave_timer()
+        except Exception:
+            pass
+
+        # Session starts as not saved
+        self._update_session_status('Session: not saved')
         layout = QVBoxLayout(root)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
@@ -2271,7 +2389,7 @@ class MainWindow(QMainWindow):
         self.lms_edit.setPlaceholderText("LMS cartridge (.imscc)")
         self.lms_edit.setReadOnly(True)
 
-        btn_lms = QPushButton("Load LMS Export (.imscc)")
+        btn_lms = QPushButton("Load LMS Cartridge (.imscc)")
         btn_lms.clicked.connect(self.choose_lms)
 
         top.addWidget(btn_lms, 0, 0)
@@ -2285,7 +2403,7 @@ class MainWindow(QMainWindow):
         self.template_edit.setReadOnly(True)
         self.template_edit.setVisible(False)
         # Row 2: Run Conversion
-        self.run_btn = QPushButton("Run Conversion")
+        self.run_btn = QPushButton("Convert Cartridge")
         self.run_btn.clicked.connect(self.run_conversion)
         top.addWidget(self.run_btn, 1, 0)
 
@@ -2359,7 +2477,6 @@ class MainWindow(QMainWindow):
         self.source_tabs.setTabsClosable(False)
         self.source_tabs.setMovable(False)
         self.source_tabs.addTab(QWidget(), "LMS Reader")
-        self.source_tabs.addTab(QWidget(), "Template Reader")
         self.source_tabs.addTab(QWidget(), "Converted Reader")
 
         self.view_kind = QComboBox()
@@ -2383,6 +2500,8 @@ class MainWindow(QMainWindow):
         self.raw_list = QListWidget()
         self.raw_list.itemSelectionChanged.connect(self.on_raw_selected)
 
+
+
         # Context menu: jump between normal/raw views while keeping the same file selected
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._on_tree_context_menu)
@@ -2394,6 +2513,27 @@ class MainWindow(QMainWindow):
         self.raw_list.hide()
 
         self.right_tabs = QTabWidget()
+
+
+        # --- Session status indicator (top-right, unobtrusive) ---
+        # Displays when the current session was last saved (manual or autosave).
+        self.session_status_label = QLabel("")
+        self.session_status_label.setToolTip("Shows when the current session state was last saved")
+        self.session_status_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        try:
+            self.session_status_label.setStyleSheet("color: #666; font-size: 11px; padding-right: 6px;")
+        except Exception:
+            pass
+        try:
+            self.right_tabs.setCornerWidget(self.session_status_label, Qt.TopRightCorner)
+        except Exception:
+            pass
+
+        # Default status (will update once session features are active)
+        try:
+            self.session_status_label.setText("Session: not saved")
+        except Exception:
+            pass
 
         right_layout.addWidget(self.right_tabs, 1)
 
@@ -2536,8 +2676,7 @@ class MainWindow(QMainWindow):
 
 
         # Startup: apply any preloaded template (from splash) or auto-load locked template
-        QTimer.singleShot(0, self._startup_apply_locked_template)
-
+        
         self.preview_host = QWidget()
         ph_layout = QVBoxLayout(self.preview_host)
 
@@ -2620,8 +2759,13 @@ class MainWindow(QMainWindow):
         move_row.setContentsMargins(0, 0, 0, 0)
 
         self.move_combo = QComboBox()
+        self.label_combo = QComboBox()
+        self.label_combo.setEnabled(False)
+        self.label_combo.addItem("Label...")
         self.move_combo.addItem("Move to...")
         self.move_combo.currentIndexChanged.connect(self._sync_move_controls)
+        self.move_combo.currentIndexChanged.connect(self._sync_label_controls)
+        self.label_combo.currentIndexChanged.connect(self._sync_move_controls)
 
         self.apply_move_btn = QPushButton("Apply Move")
         self.apply_move_btn.clicked.connect(self.apply_move)
@@ -2629,6 +2773,8 @@ class MainWindow(QMainWindow):
 
         move_row.addWidget(QLabel("Move to:"))
         move_row.addWidget(self.move_combo, 1)
+        move_row.addWidget(QLabel("Label:"))
+        move_row.addWidget(self.label_combo, 1)
         move_row.addWidget(self.apply_move_btn)
 
         self.shortcut_find = QShortcut(QKeySequence.Find, self)
@@ -3087,7 +3233,228 @@ class MainWindow(QMainWindow):
             self.log.appendPlainText("Warning: Could not write overrides JSON.")
 
 
+
+    # ---------- session persistence ----------
+    def _sessions_autosave_path(self) -> Path:
+        try:
+            SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
+        return SESSIONS_DIR / 'autosave.session.json'
+
+    def _update_session_status(self, text: str) -> None:
+        lab = getattr(self, 'session_status_label', None)
+        if lab is None:
+            return
+        try:
+            lab.setText(text)
+        except Exception:
+            pass
+
+    def _mark_session_dirty(self) -> None:
+        self.session_dirty = True
+        # If never saved, keep 'not saved'. Otherwise indicate unsaved changes.
+        if self._last_session_save_iso:
+            kind = 'Manual' if self._last_session_save_kind == 'manual' else 'Auto'
+            self._update_session_status(f"Session: {kind} saved {self._last_session_save_iso} (unsaved changes)")
+        else:
+            self._update_session_status('Session: not saved')
+
+    def _mark_session_saved(self, kind: str) -> None:
+        self.session_dirty = False
+        self._last_session_save_kind = kind
+        try:
+            iso = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        except Exception:
+            iso = ''
+        self._last_session_save_iso = iso
+        prefix = 'Manual saved' if kind == 'manual' else 'Auto saved'
+        self._update_session_status(f"Session: {prefix} {iso}")
+
+    def _serialize_session(self) -> dict:
+        data: dict = {
+            'version': 1,
+            'saved_at': datetime.now().isoformat(timespec='seconds'),
+            'lms_path': str(self.lms_path) if getattr(self, 'lms_path', None) else '',
+            'out_path_last': str(getattr(self, 'out_path_last', '') or ''),
+            'overrides': self.overrides if isinstance(getattr(self, 'overrides', None), dict) else {},
+            'undo_stack': [ {'lms_ids': a.lms_ids, 'before': a.before, 'after': a.after} for a in getattr(self, 'undo_stack', []) ],
+            'redo_stack': [ {'lms_ids': a.lms_ids, 'before': a.before, 'after': a.after} for a in getattr(self, 'redo_stack', []) ],
+            'ui': {
+                'source_tab': int(getattr(self, 'source_tabs', QTabWidget()).currentIndex()) if hasattr(self, 'source_tabs') else 0,
+                'view_kind': str(getattr(self, 'view_kind', QComboBox()).currentText()) if hasattr(self, 'view_kind') else '',
+                'right_tab': int(getattr(self, 'right_tabs', QTabWidget()).currentIndex()) if hasattr(self, 'right_tabs') else 0,
+                'view_mode': str(getattr(self, 'view_mode', QComboBox()).currentText()) if hasattr(self, 'view_mode') else '',
+            },
+        }
+        return data
+
+    def _apply_session(self, data: dict) -> None:
+        if not isinstance(data, dict):
+            raise ValueError('Session data is not a dict')
+
+        lms_path = str(data.get('lms_path') or '').strip()
+        out_path_last = str(data.get('out_path_last') or '').strip()
+        overrides = data.get('overrides') if isinstance(data.get('overrides'), dict) else {}
+
+        # Paths
+        self.lms_path = Path(lms_path) if lms_path else None
+        try:
+            self.lms_edit.setText(lms_path)
+        except Exception:
+            pass
+        try:
+            self.out_path_last = Path(out_path_last) if out_path_last else None
+        except Exception:
+            pass
+
+        # Restore overrides and undo/redo
+        self.overrides = {k: v for k, v in overrides.items() if isinstance(k, str) and isinstance(v, dict)}
+        self.undo_stack = []
+        self.redo_stack = []
+        for k, target in (('undo_stack', self.undo_stack), ('redo_stack', self.redo_stack)):
+            arr = data.get(k) or []
+            if isinstance(arr, list):
+                for it in arr:
+                    if isinstance(it, dict):
+                        try:
+                            target.append(MoveAction(lms_ids=list(it.get('lms_ids') or []), before=dict(it.get('before') or {}), after=dict(it.get('after') or {})))
+                        except Exception:
+                            pass
+
+        # Re-load LMS into reader and rebuild preview/bindings
+        if self.lms_path and self.lms_path.exists():
+            self._load_lms_into_reader()
+            try:
+                self._try_auto_build_expected_manifest()
+            except Exception:
+                pass
+        else:
+            self.log.appendPlainText('Session restore: LMS path missing or not found; load the cartridge manually.\n')
+
+        # Apply UI selections
+        ui = data.get('ui') if isinstance(data.get('ui'), dict) else {}
+        try:
+            if hasattr(self, 'source_tabs') and isinstance(ui.get('source_tab'), int):
+                self.source_tabs.setCurrentIndex(max(0, ui.get('source_tab')))
+        except Exception:
+            pass
+        try:
+            if hasattr(self, 'right_tabs') and isinstance(ui.get('right_tab'), int):
+                self.right_tabs.setCurrentIndex(max(0, ui.get('right_tab')))
+        except Exception:
+            pass
+        try:
+            vk = str(ui.get('view_kind') or '').strip()
+            if hasattr(self, 'view_kind') and vk:
+                self.view_kind.setCurrentText(vk)
+        except Exception:
+            pass
+        try:
+            vm = str(ui.get('view_mode') or '').strip()
+            if hasattr(self, 'view_mode') and vm:
+                self.view_mode.setCurrentText(vm)
+        except Exception:
+            pass
+
+        self._sync_undo_redo()
+        self.render_current_view()
+
+    def _configure_autosave_timer(self) -> None:
+        enabled = bool(getattr(self.prefs, 'autosave_enabled', False))
+        minutes = int(getattr(self.prefs, 'autosave_interval_minutes', 5) or 5)
+        if minutes < 1:
+            minutes = 1
+        if enabled:
+            self.autosave_timer.start(minutes * 60 * 1000)
+        else:
+            self.autosave_timer.stop()
+
+    def _on_autosave_timer(self) -> None:
+        if not bool(getattr(self.prefs, 'autosave_enabled', False)):
+            return
+        if not self.session_dirty:
+            return
+        try:
+            p = self._sessions_autosave_path()
+            p.write_text(json.dumps(self._serialize_session(), indent=2, ensure_ascii=False), encoding='utf-8')
+            self._mark_session_saved('autosave')
+        except Exception:
+            self._update_session_status('Session: autosave failed')
+
+    def save_session(self) -> None:
+        if self.session_path is None:
+            self.save_session_as()
+            return
+        try:
+            self.session_path.parent.mkdir(parents=True, exist_ok=True)
+            self.session_path.write_text(json.dumps(self._serialize_session(), indent=2, ensure_ascii=False), encoding='utf-8')
+            self._mark_session_saved('manual')
+        except Exception:
+            QMessageBox.critical(self, 'Save failed', 'Could not save session file. See log for details.')
+            self.log.appendPlainText(traceback.format_exc())
+
+    def save_session_as(self) -> None:
+        start_dir = str(SESSIONS_DIR if SESSIONS_DIR.exists() else APP_BASE)
+        p, _ = QFileDialog.getSaveFileName(self, 'Save Session As', start_dir, 'Session (*.session.json)')
+        if not p:
+            return
+        self.session_path = Path(p)
+        self.save_session()
+
+    def load_session_dialog(self) -> None:
+        start_dir = str(SESSIONS_DIR if SESSIONS_DIR.exists() else APP_BASE)
+        p, _ = QFileDialog.getOpenFileName(self, 'Load Session', start_dir, 'Session (*.session.json)')
+        if not p:
+            return
+        self.load_session(Path(p))
+
+    def load_session(self, p: Path) -> None:
+        try:
+            data = json.loads(p.read_text(encoding='utf-8'))
+            self.session_path = p
+            self._apply_session(data)
+            self._mark_session_saved('manual')
+        except Exception:
+            QMessageBox.critical(self, 'Load failed', 'Could not load session file. See log for details.')
+            self.log.appendPlainText(traceback.format_exc())
+
+    def load_last_autosave(self) -> None:
+        p = self._sessions_autosave_path()
+        if not p.exists():
+            QMessageBox.information(self, 'Autosave', 'No autosave session was found.')
+            return
+        self.load_session(p)
     # ---------- selection-aware view switching ----------
+
+    def closeEvent(self, event) -> None:
+        # Prompt to save session if there are unsaved changes.
+        try:
+            if getattr(self, 'session_dirty', False):
+                resp = QMessageBox.question(
+                    self,
+                    'Unsaved session',
+                    'You have unsaved session changes. Save before exiting?',
+                    QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
+                    QMessageBox.Yes,
+                )
+                if resp == QMessageBox.Cancel:
+                    event.ignore()
+                    return
+                if resp == QMessageBox.Yes:
+                    self.save_session()
+        except Exception:
+            pass
+
+        # Best-effort autosave on close if enabled
+        try:
+            if bool(getattr(self.prefs, 'autosave_enabled', False)) and getattr(self, 'session_dirty', False):
+                p = self._sessions_autosave_path()
+                p.write_text(json.dumps(self._serialize_session(), indent=2, ensure_ascii=False), encoding='utf-8')
+        except Exception:
+            pass
+
+        return super().closeEvent(event)
     def _norm_rel(self, rel: str) -> str:
         return rel.replace("\\", "/").lstrip("/")
 
@@ -3368,7 +3735,7 @@ class MainWindow(QMainWindow):
     def _modes_for_source(self, src: int) -> dict[str, str]:
         """
         Return internal view_mode strings for a given source tab index:
-        0 = LMS, 1 = Template, 2 = Converted.
+        0 = LMS, 1 = Converted.
         Keys: "Actual", "Manifest", optionally "Expected".
         """
         if int(src) == 0:
@@ -3376,11 +3743,6 @@ class MainWindow(QMainWindow):
                 "Actual": "Unzipped (LMS raw)",
                 "Manifest": "LMS",
                 "Expected": "Expected Manifest",
-            }
-        if int(src) == 1:
-            return {
-                "Actual": "Unzipped (Template raw)",
-                "Manifest": "Template",
             }
         return {
             "Actual": "Unzipped (Converted raw)",
@@ -3525,6 +3887,9 @@ class MainWindow(QMainWindow):
             pass
 
     def _sync_view_controls_from_mode(self, mode: str) -> None:
+        # Template views are not exposed; treat them as LMS.
+        if (mode or '').strip() in {'Template', 'Unzipped (Template raw)'}:
+            mode = 'LMS'
         """Keep Source tabs + View type in sync with the internal self.view_mode."""
         mode = (mode or "").strip()
 
@@ -3562,11 +3927,6 @@ class MainWindow(QMainWindow):
             if kind == "Expected":
                 return "Expected Manifest"
             return "LMS"
-
-        if src == 1:  # Template
-            if kind == "Actual":
-                return "Unzipped (Template raw)"
-            return "Template"
 
         # Converted
         if kind == "Actual":
@@ -3954,12 +4314,13 @@ class MainWindow(QMainWindow):
 
         self.log.appendPlainText("Reading both cartridges and building Expected Manifest preview structure...\n")
         try:
-            pop_weeks, items = build_preview(
+            pop_weeks, co_labels, items = build_preview(
                 lms_imscc=self.lms_path,
                 pop_template_imscc=tpl,
                 logger=lambda s: self.log.appendPlainText(s.rstrip() + "\n"),
             )
             self.pop_week_numbers = pop_weeks
+            self.course_overview_labels = co_labels
             self.preview_items = items
             self.populate_move_combo()
 
@@ -3988,10 +4349,8 @@ class MainWindow(QMainWindow):
             self.move_combo.clear()
             self.move_combo.addItem("Move to...")
 
-            self.move_combo.addItem("Course Overview > Pages")
-            self.move_combo.addItem("Course Overview > Assignments")
-            self.move_combo.addItem("Course Overview > Discussions")
-            self.move_combo.addItem("Course Overview > Files")
+            # Course Overview is a single destination; finer placement is via Label dropdown
+            self.move_combo.addItem("Course Overview")
 
             for wk in self.pop_week_numbers:
                 self.move_combo.addItem(f"Week {wk} > Overview")
@@ -4003,19 +4362,28 @@ class MainWindow(QMainWindow):
             self.move_combo.blockSignals(False)
 
         self._sync_move_controls()
-
+        self._sync_label_controls()
     def _apply_overrides_to_item(self, it: PreviewItem) -> PreviewItem:
         ov = self.overrides.get(it.lms_identifierref)
         if not ov:
             return it
         week = ov.get("week")
         section = ov.get("section")
-        if not isinstance(section, str) or not section.strip():
-            return it
+        label = ov.get("label")
+
+        sec = section.strip() if isinstance(section, str) else ""
+        lab = label.strip() if isinstance(label, str) else ""
+        lab = lab if lab else None
+
         if week is None:
-            return PreviewItem(it.title, it.lms_identifierref, it.kind, None, section.strip(), it.source_bucket)
+            # Course Overview: store coarse section as "Course Overview" and fine placement in label.
+            if not sec:
+                sec = "Course Overview"
+            return PreviewItem(it.title, it.lms_identifierref, it.kind, None, sec, lab, it.source_bucket)
         if isinstance(week, int):
-            return PreviewItem(it.title, it.lms_identifierref, it.kind, week, section.strip(), it.source_bucket)
+            if not sec:
+                return it
+            return PreviewItem(it.title, it.lms_identifierref, it.kind, week, sec, None, it.source_bucket)
         return it
 
     def populate_tree(self):
@@ -4040,11 +4408,27 @@ class MainWindow(QMainWindow):
                 week_nodes[wk] = wn
 
             co_sections: dict[str, QTreeWidgetItem] = {}
-            for sec in ["Pages", "Assignments", "Discussions", "Files"]:
-                n = QTreeWidgetItem([sec, "", ""])
+            unlabeled_key = "(Unlabeled)"
+            # Course Overview in Populi templates uses labeled sections directly under Course Overview.
+            for lab in [unlabeled_key] + [s for s in (self.course_overview_labels or []) if str(s).strip()]:
+                n = QTreeWidgetItem([lab, "", ""])
                 course_overview_node.addChild(n)
-                co_sections[sec] = n
+                co_sections[lab] = n
 
+            def _co_label_for_item(it: PreviewItem) -> str:
+                ov = self.overrides.get(it.lms_identifierref, {}) if hasattr(self, "overrides") else {}
+                if isinstance(ov, dict) and ov.get("week") is None:
+                    lab = ov.get("label")
+                    if isinstance(lab, str) and lab.strip() and lab.strip() in co_sections:
+                        return lab.strip()
+                    # legacy: section field used as label
+                    sec = ov.get("section")
+                    if isinstance(sec, str) and sec.strip() and sec.strip() in co_sections:
+                        return sec.strip()
+                # If preview item already carries a template label, respect it
+                if isinstance(it.section, str) and it.section.strip() and it.section.strip() in co_sections:
+                    return it.section.strip()
+                return unlabeled_key
             def ensure_week_section(wk: int, sec: str) -> QTreeWidgetItem:
                 key = (wk, sec)
                 if key in week_section_nodes:
@@ -4063,7 +4447,7 @@ class MainWindow(QMainWindow):
                 it = self._apply_overrides_to_item(raw)
 
                 if it.week_num is None:
-                    parent = co_sections.get(it.section) or unknown_node
+                    parent = co_sections.get(_co_label_for_item(it)) or unknown_node
                 else:
                     if it.section in {"Overview", "Lecture Resources", "Discussions", "Assignments", "Summary"}:
                         parent = ensure_week_section(it.week_num, it.section)
@@ -4094,6 +4478,10 @@ class MainWindow(QMainWindow):
         if not text or text == "Move to...":
             return None
 
+        if text == "Course Overview":
+            return (None, "Course Overview")
+
+        # legacy support (older sessions)
         if text.startswith("Course Overview >"):
             sec = text.split(">", 1)[1].strip()
             return (None, sec) if sec else None
@@ -4130,8 +4518,20 @@ class MainWindow(QMainWindow):
         week, section = target
 
         before = {k: dict(self.overrides.get(k, {})) for k in lms_ids}
+        label = None
+        if week is None:
+            lab = self.label_combo.currentText().strip()
+            if lab and lab != "Label...":
+                label = lab
+
         for LMSid in lms_ids:
-            self.overrides[LMSid] = {"week": week, "section": section}
+            payload = {"week": week, "section": section}
+            if label is not None:
+                payload["label"] = label
+            else:
+                # avoid stale label when switching from Course Overview to weeks
+                payload.pop("label", None)
+            self.overrides[LMSid] = payload
         after = {k: dict(self.overrides.get(k, {})) for k in lms_ids}
 
         self.undo_stack.append(MoveAction(lms_ids=lms_ids, before=before, after=after))
@@ -4140,6 +4540,7 @@ class MainWindow(QMainWindow):
         self.redo_btn.setEnabled(False)
 
         self.save_overrides()
+        self._mark_session_dirty()
         self.populate_tree()
         self.log.appendPlainText(f"Moved {len(lms_ids)} item(s) to: {target_text}")
         self._sync_move_controls()
@@ -4160,6 +4561,7 @@ class MainWindow(QMainWindow):
         self.redo_btn.setEnabled(True)
 
         self.save_overrides()
+        self._mark_session_dirty()
         if self.view_mode.currentText().strip() == "Expected Manifest":
             self.populate_tree()
         self.log.appendPlainText(f"Undo: restored {len(action.lms_ids)} item(s)")
@@ -4181,6 +4583,7 @@ class MainWindow(QMainWindow):
         self.redo_btn.setEnabled(bool(self.redo_stack))
 
         self.save_overrides()
+        self._mark_session_dirty()
         if self.view_mode.currentText().strip() == "Expected Manifest":
             self.populate_tree()
         self.log.appendPlainText(f"Redo: applied {len(action.lms_ids)} item(s)")
@@ -4347,82 +4750,190 @@ class MainWindow(QMainWindow):
 
     # ---------- conversion ----------
     def run_conversion(self):
+        # Conversion is driven by the loaded LMS cartridge. The Populi export structure is internal.
         tpl = self._effective_template_path()
-        if not self.lms_path or not tpl:
-            QMessageBox.warning(
-                self,
-                "Missing files",
-                "Select a LMS export (.imscc). A default Populi template is provided automatically.",
-            )
+        if not self.lms_path:
+            QMessageBox.warning(self, "Missing Files", "Load LMS Cartridge (.imscc) First.")
             return
-
+        if not tpl:
+            QMessageBox.warning(self, "Missing Export Structure", "Populi Export Structure Is Not Available.")
+            return
+    
+        # ---- Export Options (location + format) ----
+        class _ExportOptionsDialog(QDialog):
+            def __init__(self, parent: QWidget, default_path: Path):
+                super().__init__(parent)
+                self.setWindowTitle(APP_NAME)
+    
+                self._out_path: Path | None = None
+    
+                root = QVBoxLayout(self)
+    
+                form = QFormLayout()
+                root.addLayout(form)
+    
+                self.format_combo = QComboBox()
+                self.format_combo.addItem("Populi")
+                self.format_combo.addItem("Blackboard (Coming Soon)")
+                self.format_combo.addItem("Placeholder (Coming Soon)")
+    
+                # Disable coming-soon items
+                for i in (1, 2):
+                    self.format_combo.setItemData(i, 0, Qt.UserRole - 1)
+    
+                form.addRow("Export Format", self.format_combo)
+    
+                path_row = QWidget()
+                path_layout = QHBoxLayout(path_row)
+                path_layout.setContentsMargins(0, 0, 0, 0)
+                self.path_edit = QLineEdit(str(default_path))
+                self.browse_btn = QPushButton("Browse")
+                path_layout.addWidget(self.path_edit, 1)
+                path_layout.addWidget(self.browse_btn, 0)
+                form.addRow("Export File", path_row)
+    
+                self.button_box = QDialogButtonBox()
+                self.continue_btn = self.button_box.addButton("Continue", QDialogButtonBox.AcceptRole)
+                self.cancel_btn = self.button_box.addButton("Cancel", QDialogButtonBox.RejectRole)
+                root.addWidget(self.button_box)
+    
+                self.browse_btn.clicked.connect(self._browse)
+                self.button_box.accepted.connect(self._accept)
+                self.button_box.rejected.connect(self.reject)
+    
+                self._sync_continue_enabled()
+    
+            def _sync_continue_enabled(self) -> None:
+                p = (self.path_edit.text() or "").strip()
+                self.continue_btn.setEnabled(bool(p))
+    
+            def _browse(self) -> None:
+                current = (self.path_edit.text() or "").strip()
+                start_path = Path(current) if current else EXPORTS_DIR
+                p, _ = QFileDialog.getSaveFileName(
+                    self,
+                    "Select Export File",
+                    str(start_path),
+                    "Cartridge (*.imscc)",
+                )
+                if not p:
+                    return
+                out_path = Path(p)
+                if out_path.suffix.lower() != ".imscc":
+                    out_path = out_path.with_suffix(".imscc")
+                self.path_edit.setText(str(out_path))
+                self._sync_continue_enabled()
+    
+            def _accept(self) -> None:
+                p = (self.path_edit.text() or "").strip()
+                if not p:
+                    return
+                out_path = Path(p)
+                if out_path.suffix.lower() != ".imscc":
+                    out_path = out_path.with_suffix(".imscc")
+                self._out_path = out_path
+                self.accept()
+    
+            @property
+            def out_path(self) -> Path | None:
+                return self._out_path
+    
+            @property
+            def export_format(self) -> str:
+                return self.format_combo.currentText().strip()
+    
+        # Determine a reasonable default export path
         locked_dir = (self.prefs.locked_converted_dir or "").strip()
-        out_path: Path | None = None
-
+        start_dir = None
         if locked_dir:
             try:
                 d = Path(locked_dir)
                 if d.exists() and d.is_dir():
-                    base_dir = d
-                    if self.prefs.auto_subfolder_per_conversion:
-                        base_dir = base_dir / f"{self.lms_path.stem} [converted]"
-                    base_dir.mkdir(parents=True, exist_ok=True)
-                    out_path = base_dir / self._suggested_converted_name(self.lms_path)
-                    self.last_converted_dir = base_dir
+                    start_dir = d
             except Exception:
-                out_path = None
-
-        if out_path is None:
+                start_dir = None
+    
+        if start_dir is None:
             start_dir = self.last_converted_dir if self.last_converted_dir.exists() else EXPORTS_DIR
-            if self.prefs.auto_subfolder_per_conversion:
-                try:
-                    start_dir = start_dir / f"{self.lms_path.stem} [converted]"
-                    start_dir.mkdir(parents=True, exist_ok=True)
-                except Exception:
-                    start_dir = self.last_converted_dir if self.last_converted_dir.exists() else EXPORTS_DIR
-
-            default_name = self._suggested_converted_name(self.lms_path)
-            p, _ = QFileDialog.getSaveFileName(
-                self,
-                "Save Converted cartridge",
-                str(Path(start_dir) / default_name),
-                "Cartridge (*.imscc)",
-            )
-            if not p:
-                return
-
-            out_path = Path(p)
-            if out_path.suffix.lower() != ".imscc":
-                out_path = out_path.with_suffix(".imscc")
-
+    
+        if self.prefs.auto_subfolder_per_conversion:
             try:
-                self.last_converted_dir = out_path.resolve().parent
+                start_dir = start_dir / f"{self.lms_path.stem} [converted]"
+                start_dir.mkdir(parents=True, exist_ok=True)
+            except Exception:
+                start_dir = self.last_converted_dir if self.last_converted_dir.exists() else EXPORTS_DIR
+    
+        default_name = self._suggested_converted_name(self.lms_path)
+        default_out = Path(start_dir) / default_name
+    
+        dlg = _ExportOptionsDialog(self, default_out)
+        if dlg.exec() != QDialog.Accepted:
+            return
+    
+        export_format = dlg.export_format
+        out_path = dlg.out_path
+        if out_path is None:
+            return
+    
+        # ---- Expected Export Overview ----
+        try:
+            total_files = len(self.lms_raw_files or [])
+        except Exception:
+            total_files = 0
+    
+        overview_text = self._build_export_overview_text(export_format=export_format, out_path=out_path, total_input_files=total_files)
+        confirm = QMessageBox(self)
+        confirm.setIcon(QMessageBox.Question)
+        confirm.setWindowTitle(APP_NAME)
+        confirm.setText("Expected Export Overview")
+        confirm.setInformativeText(overview_text)
+    
+        btn_confirm = confirm.addButton("Confirm Export", QMessageBox.AcceptRole)
+        btn_back = confirm.addButton("Cancel And Return To Editing", QMessageBox.RejectRole)
+        btn_new = confirm.addButton("Cancel And Start New Session", QMessageBox.DestructiveRole)
+    
+        confirm.exec()
+    
+        clicked = confirm.clickedButton()
+        if clicked == btn_back or clicked is None:
+            return
+        if clicked == btn_new:
+            try:
+                self.reset_app()
             except Exception:
                 pass
-
+            return
+        if clicked != btn_confirm:
+            return
+    
+        try:
+            self.last_converted_dir = out_path.resolve().parent
+        except Exception:
+            pass
+    
         self._set_main_controls_enabled(False)
         self.log.appendPlainText("Starting conversion...\n")
-
+    
         op = self.overrides_path()
-
+    
         self.thread = QThread()
         self.worker = Worker(self.lms_path, tpl, out_path, op)
         self.worker.moveToThread(self.thread)
-
+    
         self.thread.started.connect(self.worker.run)
         self.worker.log.connect(self.log.appendPlainText)
         self.worker.done_model.connect(self.on_done_model)
         self.worker.done.connect(self.on_done)
         self.worker.error.connect(self.on_error)
-
+    
         self.worker.done.connect(self.thread.quit)
         self.worker.error.connect(self.thread.quit)
-
+    
         self.thread.finished.connect(self.thread.deleteLater)
         self.thread.finished.connect(self._on_conversion_thread_finished)
-
+    
         self.thread.start()
-
+    
     def _on_conversion_thread_finished(self) -> None:
         try:
             if self.worker is not None:
@@ -4777,12 +5288,55 @@ class MainWindow(QMainWindow):
             self._preview_file(p)
 
     # ---------- enable/disable logic ----------
+    def _sync_label_controls(self) -> None:
+        """Enable/disable the Course Overview label dropdown and populate options."""
+        try:
+            target = self.parse_move_target(self.move_combo.currentText())
+        except Exception:
+            target = None
+
+        prev_selection = self.label_combo.currentText().strip() if hasattr(self, 'label_combo') else ''
+
+        # Default: disabled / empty
+        self.label_combo.blockSignals(True)
+        try:
+            self.label_combo.clear()
+            self.label_combo.addItem("Label...")
+
+            if target is None:
+                self.label_combo.setEnabled(False)
+                return
+
+            wk, _sec = target
+            if wk is not None:
+                # Labeling is only for Course Overview right now.
+                self.label_combo.setEnabled(False)
+                return
+
+            labels = [s for s in (self.course_overview_labels or []) if str(s).strip()]
+            if not labels:
+                self.label_combo.setEnabled(False)
+                return
+
+            self.label_combo.setEnabled(True)
+            for lab in labels:
+                self.label_combo.addItem(lab)
+
+            if prev_selection and prev_selection in labels:
+                self.label_combo.setCurrentText(prev_selection)
+        finally:
+            self.label_combo.blockSignals(False)
+
     def _sync_move_controls(self) -> None:
         # Apply Move only works in Expected Manifest, with a target selected, and at least 1 leaf selected.
         is_pop_view = self.view_mode.currentText().strip() == "Expected Manifest"
         target_ok = self.parse_move_target(self.move_combo.currentText()) is not None
         any_selected = bool(self.selected_lms_ids())
         self.apply_move_btn.setEnabled(is_pop_view and target_ok and any_selected)
+        try:
+            self._sync_label_controls()
+        except Exception:
+            pass
 
 
     def resizeEvent(self, event):

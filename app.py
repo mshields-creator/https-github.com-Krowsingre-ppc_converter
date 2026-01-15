@@ -288,49 +288,7 @@ def main() -> int:
                     # Seed a message list that ui_main will flush into the Log once it exists.
                     app.setProperty("ppc_startup_messages", ["Startup: reading saved preferences..."])
 
-                    worker = _PreloadTemplateWorker()
-                    thread = QThread()
-                    worker.moveToThread(thread)
-
-                    thread.started.connect(worker.run)
-
-                    def _on_preload_done(res: dict) -> None:
-                        try:
-                            # Store full result for ui_main.py to consume.
-                            app.setProperty("ppc_preloaded_template", res)
-
-                            msgs = list(app.property("ppc_startup_messages") or [])
-                            prefs = res.get("prefs") or {}
-
-                            # Preference summary
-                            try:
-                                msgs.append(f"Startup: theme_mode={prefs.get('theme_mode', 'system')}")
-                                lt = (prefs.get("locked_template_path") or "").strip()
-                                lo = (prefs.get("locked_output_dir") or "").strip()
-                                msgs.append(f"Startup: locked_template_path={'(none)' if not lt else lt}")
-                                msgs.append(f"Startup: locked_output_dir={'(none)' if not lo else lo}")
-                            except Exception:
-                                pass
-
-                            # Template preload status
-                            if res.get("skipped"):
-                                msgs.append("Startup: locked template preload skipped (no locked template set).")
-                            elif res.get("ok"):
-                                msgs.append(
-                                    f"Startup: locked template unzipped during splash (files: {res.get('raw_count', 0)})."
-                                )
-                            else:
-                                msgs.append(f"Startup: locked template preload failed ({res.get('error','unknown error')}).")
-
-                            app.setProperty("ppc_startup_messages", msgs)
-                        finally:
-                            try:
-                                thread.quit()
-                            except Exception:
-                                pass
-
-                    worker.finished.connect(_on_preload_done)
-                    thread.start()
+                                        # Template preload disabled (template-free mode)
             except Exception:
                 # Never break startup if preload fails.
                 pass

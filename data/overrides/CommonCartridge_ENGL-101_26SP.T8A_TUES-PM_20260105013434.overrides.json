@@ -66,5 +66,261 @@
   "discussion_topic00014": {
     "week": 2,
     "section": "Discussions"
+  },
+  "web_content00006": {
+    "week": 1,
+    "section": "Overview"
+  },
+  "web_content00005": {
+    "week": 1,
+    "section": "Summary"
+  },
+  "weblink00007": {
+    "week": 2,
+    "section": "Lecture Resources"
+  },
+  "weblink00008": {
+    "week": 2,
+    "section": "Lecture Resources"
+  },
+  "weblink00010": {
+    "week": 2,
+    "section": "Lecture Resources"
+  },
+  "weblink00015": {
+    "week": 2,
+    "section": "Lecture Resources"
+  },
+  "web_content00031": {
+    "week": 2,
+    "section": "Lecture Resources"
+  },
+  "weblink00018": {
+    "week": 2,
+    "section": "Lecture Resources"
+  },
+  "web_content00004": {
+    "week": 2,
+    "section": "Summary"
+  },
+  "weblink00011": {
+    "week": 3,
+    "section": "Lecture Resources"
+  },
+  "weblink00016": {
+    "week": 3,
+    "section": "Lecture Resources"
+  },
+  "weblink00006": {
+    "week": 3,
+    "section": "Lecture Resources"
+  },
+  "web_content00007": {
+    "week": 2,
+    "section": "Lecture Resources"
+  },
+  "web_content00009": {
+    "week": 3,
+    "section": "Overview"
+  },
+  "web_content00008": {
+    "week": 3,
+    "section": "Lecture Resources"
+  },
+  "weblink00005": {
+    "week": 4,
+    "section": "Lecture Resources"
+  },
+  "web_content00010": {
+    "week": 4,
+    "section": "Lecture Resources"
+  },
+  "weblink00012": {
+    "week": 4,
+    "section": "Lecture Resources"
+  },
+  "web_content00011": {
+    "week": 4,
+    "section": "Lecture Resources"
+  },
+  "web_content00012": {
+    "week": 4,
+    "section": "Summary"
+  },
+  "web_content00015": {
+    "week": 5,
+    "section": "Summary"
+  },
+  "web_content00020": {
+    "week": 6,
+    "section": "Summary"
+  },
+  "web_content00024": {
+    "week": 7,
+    "section": "Summary"
+  },
+  "web_content00003": {
+    "week": 2,
+    "section": "Overview"
+  },
+  "web_content00014": {
+    "week": 4,
+    "section": "Overview"
+  },
+  "ccres00009": {
+    "week": 4,
+    "section": "Lecture Resources"
+  },
+  "web_content00016": {
+    "week": 5,
+    "section": "Overview"
+  },
+  "web_content00019": {
+    "week": 6,
+    "section": "Overview"
+  },
+  "web_content00023": {
+    "week": 7,
+    "section": "Overview"
+  },
+  "web_content00028": {
+    "week": 8,
+    "section": "Overview"
+  },
+  "discussion_topic00001": {
+    "week": 1,
+    "section": "Discussions"
+  },
+  "web_content00002": {
+    "week": null,
+    "section": "Files"
+  },
+  "weblink00013": {
+    "week": 5,
+    "section": "Lecture Resources"
+  },
+  "weblink00002": {
+    "week": 6,
+    "section": "Lecture Resources"
+  },
+  "weblink00004": {
+    "week": 2,
+    "section": "Lecture Resources"
+  },
+  "weblink00003": {
+    "week": 2,
+    "section": "Overview"
+  },
+  "web_content00018": {
+    "week": 6,
+    "section": "Lecture Resources"
+  },
+  "web_content00021": {
+    "week": 6,
+    "section": "Lecture Resources"
+  },
+  "weblink00009": {
+    "week": 5,
+    "section": "Overview"
+  },
+  "weblink00014": {
+    "week": 4,
+    "section": "Lecture Resources"
+  },
+  "weblink00019": {
+    "week": 2,
+    "section": "Overview"
+  },
+  "weblink00017": {
+    "week": 1,
+    "section": "Overview"
+  },
+  "weblink00020": {
+    "week": 3,
+    "section": "Overview"
+  },
+  "weblink00021": {
+    "week": 4,
+    "section": "Lecture Resources"
+  },
+  "weblink00023": {
+    "week": 3,
+    "section": "Lecture Resources"
+  },
+  "ccres00016": {
+    "week": 6,
+    "section": "Lecture Resources"
+  },
+  "web_content00017": {
+    "week": 6,
+    "section": "Lecture Resources"
+  },
+  "web_content00022": {
+    "week": 6,
+    "section": "Lecture Resources"
+  },
+  "weblink00028": {
+    "week": 3,
+    "section": "Lecture Resources"
+  },
+  "weblink00027": {
+    "week": 6,
+    "section": "Lecture Resources"
+  },
+  "weblink00026": {
+    "week": 2,
+    "section": "Overview"
+  },
+  "weblink00024": {
+    "week": 2,
+    "section": "Lecture Resources"
+  },
+  "weblink00022": {
+    "week": 3,
+    "section": "Overview"
+  },
+  "ccres00001": {
+    "week": null,
+    "section": "Files"
+  },
+  "ccres00010": {
+    "week": null,
+    "section": "Files"
+  },
+  "discussion_topic00010": {
+    "week": 1,
+    "section": "Lecture Resources"
+  },
+  "web_content00013": {
+    "week": null,
+    "section": "Files"
+  },
+  "weblink00001": {
+    "week": null,
+    "section": "Files"
+  },
+  "weblink00025": {
+    "week": null,
+    "section": "Files"
+  },
+  "ccres00018": {
+    "week": 1,
+    "section": "Lecture Resources"
+  },
+  "ccres00040": {
+    "week": 1,
+    "section": "Lecture Resources"
+  },
+  "ccres00006": {
+    "week": 1,
+    "section": "Lecture Resources"
+  },
+  "ccres00025": {
+    "week": 1,
+    "section": "Lecture Resources"
+  },
+  "web_content00025": {
+    "week": null,
+    "section": "Course Overview"
   }
 }
