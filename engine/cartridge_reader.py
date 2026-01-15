@@ -7,6 +7,7 @@ from typing import Callable
 import shutil
 import tempfile
 import zipfile
+import re
 import xml.etree.ElementTree as ET
 
 
@@ -44,10 +45,22 @@ def _iterparse_namespaces(xml_path: Path) -> dict[str, str]:
 
 
 def _register_namespaces(ns: dict[str, str]) -> None:
+    """Register XML namespaces safely.
+
+    ElementTree reserves prefixes like 'ns0', 'ns1', etc., and will raise:
+      ValueError: Prefix format reserved for internal use
+
+    We skip those reserved prefixes, and also skip 'xml'.
+    """
     if "" in ns:
         ET.register_namespace("", ns[""])
     for prefix, uri in ns.items():
         if prefix == "":
+            continue
+        if prefix == "xml":
+            continue
+        # ElementTree reserves ns\d+ for internal use (e.g., ns0, ns1, ...).
+        if re.fullmatch(r"ns\d+", prefix):
             continue
         ET.register_namespace(prefix, uri)
 
