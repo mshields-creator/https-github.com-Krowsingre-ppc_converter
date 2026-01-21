@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "saved_at": "2026-01-14T20:55:37",
+  "saved_at": "2026-01-19T19:00:41",
   "lms_path": "C:\\Krowsingre\\Projects\\ppcs-converter\\cartridges\\ENGL 101\\CommonCartridge_ENGL-101_26SP.T8A_TUES-PM_20260105013434.imscc",
-  "out_path_last": "C:\\Krowsingre\\Projects\\ppcs-converter\\data\\exports\\CommonCartridge_ENGL-101_26SP.T8A_TUES-PM_20260105013434_converted_14012026_205525.imscc",
+  "out_path_last": "",
   "overrides": {
     "discussion_topic00002": {
       "week": 1,
@@ -37,8 +37,8 @@
       "section": "Discussions"
     },
     "discussion_topic00003": {
-      "week": 2,
-      "section": "Discussions"
+      "week": null,
+      "section": "Duplicates"
     },
     "discussion_topic00012": {
       "week": 2,
@@ -69,8 +69,8 @@
       "section": "Discussions"
     },
     "discussion_topic00014": {
-      "week": 2,
-      "section": "Discussions"
+      "week": null,
+      "section": "Duplicates"
     },
     "web_content00006": {
       "week": 1,
@@ -229,12 +229,12 @@
       "section": "Overview"
     },
     "weblink00014": {
-      "week": 4,
-      "section": "Lecture Resources"
+      "week": null,
+      "section": "Duplicates"
     },
     "weblink00019": {
-      "week": 2,
-      "section": "Overview"
+      "week": null,
+      "section": "Duplicates"
     },
     "weblink00017": {
       "week": 1,
@@ -326,30 +326,87 @@
     },
     "web_content00025": {
       "week": null,
-      "section": "Course Overview"
+      "section": "Meet Your Instructor"
+    },
+    "web_content00029": {
+      "week": null,
+      "section": "Introduction"
+    },
+    "web_content00030": {
+      "week": null,
+      "section": "Introduction"
+    },
+    "web_content00026": {
+      "week": null,
+      "section": "Introduction"
     }
   },
   "undo_stack": [
     {
       "lms_ids": [
+        "web_content00029"
+      ],
+      "before": {
+        "web_content00029": {}
+      },
+      "after": {
+        "web_content00029": {
+          "week": null,
+          "section": "Introduction"
+        }
+      }
+    },
+    {
+      "lms_ids": [
         "web_content00025"
       ],
       "before": {
-        "web_content00025": {}
+        "web_content00025": {
+          "week": null,
+          "section": "Pages"
+        }
       },
       "after": {
         "web_content00025": {
           "week": null,
-          "section": "Course Overview"
+          "section": "Meet Your Instructor"
+        }
+      }
+    },
+    {
+      "lms_ids": [
+        "web_content00030"
+      ],
+      "before": {
+        "web_content00030": {}
+      },
+      "after": {
+        "web_content00030": {
+          "week": null,
+          "section": "Introduction"
+        }
+      }
+    },
+    {
+      "lms_ids": [
+        "web_content00026"
+      ],
+      "before": {
+        "web_content00026": {}
+      },
+      "after": {
+        "web_content00026": {
+          "week": null,
+          "section": "Introduction"
         }
       }
     }
   ],
   "redo_stack": [],
   "ui": {
-    "source_tab": 1,
-    "view_kind": "Manifest",
+    "source_tab": 0,
+    "view_kind": "Expected",
     "right_tab": 1,
-    "view_mode": "Converted"
+    "view_mode": "Expected Manifest"
   }
 }

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from engine.logging_seg import SegmentedLogManager, VIEW_STARTUP, VIEW_RUNTIME, VIEW_ERROR
+from engine.schema_constants import COURSE_OVERVIEW_BUCKETS, WEEK_BUCKETS
 
 
 import contextlib
@@ -18,6 +19,7 @@ import runpy
 import shutil
 import sys
 import traceback
+import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -2284,7 +2286,6 @@ class MainWindow(QMainWindow):
         self.session_template_override: Path | None = None
 
         self.pop_week_numbers: list[int] = []
-        self.course_overview_labels: list[str] = []
         self.preview_items: list[PreviewItem] = []
 
         self.overrides: dict[str, dict] = {}
@@ -2759,13 +2760,8 @@ class MainWindow(QMainWindow):
         move_row.setContentsMargins(0, 0, 0, 0)
 
         self.move_combo = QComboBox()
-        self.label_combo = QComboBox()
-        self.label_combo.setEnabled(False)
-        self.label_combo.addItem("Label...")
         self.move_combo.addItem("Move to...")
         self.move_combo.currentIndexChanged.connect(self._sync_move_controls)
-        self.move_combo.currentIndexChanged.connect(self._sync_label_controls)
-        self.label_combo.currentIndexChanged.connect(self._sync_move_controls)
 
         self.apply_move_btn = QPushButton("Apply Move")
         self.apply_move_btn.clicked.connect(self.apply_move)
@@ -2773,8 +2769,6 @@ class MainWindow(QMainWindow):
 
         move_row.addWidget(QLabel("Move to:"))
         move_row.addWidget(self.move_combo, 1)
-        move_row.addWidget(QLabel("Label:"))
-        move_row.addWidget(self.label_combo, 1)
         move_row.addWidget(self.apply_move_btn)
 
         self.shortcut_find = QShortcut(QKeySequence.Find, self)
@@ -3804,6 +3798,7 @@ class MainWindow(QMainWindow):
 
     def _on_tree_context_menu(self, pos) -> None:
         mode = self.view_mode.currentText().strip()
+        raw_mode = self._raw_mode_for_normal_mode(mode) or ""
         if not self.tree.selectedItems():
             return
 
@@ -4091,6 +4086,9 @@ class MainWindow(QMainWindow):
 
         def add_node(parent: QTreeWidgetItem, n: ManifestNode):
             item = QTreeWidgetItem([n.title, n.ref, n.kind])
+            # Store stable metadata so we can re-place or move references without guessing.
+            # UI should not infer meaning; it should just move/place what the user selected.
+            item.setData(0, Qt.UserRole, {"kind": n.kind, "ref": n.ref, "title": n.title})
             parent.addChild(item)
             for ch in n.children:
                 add_node(item, ch)
@@ -4163,6 +4161,10 @@ class MainWindow(QMainWindow):
 
         def add_node(parent: QTreeWidgetItem, n: ManifestNode):
             item = QTreeWidgetItem([n.title, n.ref, n.kind])
+            try:
+                item.setData(0, Qt.UserRole, {"kind": n.kind, "ref": n.ref, "title": n.title})
+            except Exception:
+                pass
             parent.addChild(item)
             for ch in n.children:
                 add_node(item, ch)
@@ -4314,13 +4316,12 @@ class MainWindow(QMainWindow):
 
         self.log.appendPlainText("Reading both cartridges and building Expected Manifest preview structure...\n")
         try:
-            pop_weeks, co_labels, items = build_preview(
+            pop_weeks, items = build_preview(
                 lms_imscc=self.lms_path,
                 pop_template_imscc=tpl,
                 logger=lambda s: self.log.appendPlainText(s.rstrip() + "\n"),
             )
             self.pop_week_numbers = pop_weeks
-            self.course_overview_labels = co_labels
             self.preview_items = items
             self.populate_move_combo()
 
@@ -4349,41 +4350,29 @@ class MainWindow(QMainWindow):
             self.move_combo.clear()
             self.move_combo.addItem("Move to...")
 
-            # Course Overview is a single destination; finer placement is via Label dropdown
-            self.move_combo.addItem("Course Overview")
+            for sec in COURSE_OVERVIEW_BUCKETS:
+                self.move_combo.addItem(f"Course Overview > {sec}")
 
             for wk in self.pop_week_numbers:
-                self.move_combo.addItem(f"Week {wk} > Overview")
-                self.move_combo.addItem(f"Week {wk} > Lecture Resources")
-                self.move_combo.addItem(f"Week {wk} > Discussions")
-                self.move_combo.addItem(f"Week {wk} > Assignments")
-                self.move_combo.addItem(f"Week {wk} > Summary")
+                for sec in WEEK_BUCKETS:
+                    self.move_combo.addItem(f"Week {wk} > {sec}")
         finally:
             self.move_combo.blockSignals(False)
 
         self._sync_move_controls()
-        self._sync_label_controls()
+
     def _apply_overrides_to_item(self, it: PreviewItem) -> PreviewItem:
         ov = self.overrides.get(it.lms_identifierref)
         if not ov:
             return it
         week = ov.get("week")
         section = ov.get("section")
-        label = ov.get("label")
-
-        sec = section.strip() if isinstance(section, str) else ""
-        lab = label.strip() if isinstance(label, str) else ""
-        lab = lab if lab else None
-
+        if not isinstance(section, str) or not section.strip():
+            return it
         if week is None:
-            # Course Overview: store coarse section as "Course Overview" and fine placement in label.
-            if not sec:
-                sec = "Course Overview"
-            return PreviewItem(it.title, it.lms_identifierref, it.kind, None, sec, lab, it.source_bucket)
+            return PreviewItem(it.title, it.lms_identifierref, it.kind, None, section.strip(), it.source_bucket)
         if isinstance(week, int):
-            if not sec:
-                return it
-            return PreviewItem(it.title, it.lms_identifierref, it.kind, week, sec, None, it.source_bucket)
+            return PreviewItem(it.title, it.lms_identifierref, it.kind, week, section.strip(), it.source_bucket)
         return it
 
     def populate_tree(self):
@@ -4408,27 +4397,11 @@ class MainWindow(QMainWindow):
                 week_nodes[wk] = wn
 
             co_sections: dict[str, QTreeWidgetItem] = {}
-            unlabeled_key = "(Unlabeled)"
-            # Course Overview in Populi templates uses labeled sections directly under Course Overview.
-            for lab in [unlabeled_key] + [s for s in (self.course_overview_labels or []) if str(s).strip()]:
-                n = QTreeWidgetItem([lab, "", ""])
+            for sec in list(COURSE_OVERVIEW_BUCKETS):
+                n = QTreeWidgetItem([sec, "", ""])
                 course_overview_node.addChild(n)
-                co_sections[lab] = n
+                co_sections[sec] = n
 
-            def _co_label_for_item(it: PreviewItem) -> str:
-                ov = self.overrides.get(it.lms_identifierref, {}) if hasattr(self, "overrides") else {}
-                if isinstance(ov, dict) and ov.get("week") is None:
-                    lab = ov.get("label")
-                    if isinstance(lab, str) and lab.strip() and lab.strip() in co_sections:
-                        return lab.strip()
-                    # legacy: section field used as label
-                    sec = ov.get("section")
-                    if isinstance(sec, str) and sec.strip() and sec.strip() in co_sections:
-                        return sec.strip()
-                # If preview item already carries a template label, respect it
-                if isinstance(it.section, str) and it.section.strip() and it.section.strip() in co_sections:
-                    return it.section.strip()
-                return unlabeled_key
             def ensure_week_section(wk: int, sec: str) -> QTreeWidgetItem:
                 key = (wk, sec)
                 if key in week_section_nodes:
@@ -4447,9 +4420,9 @@ class MainWindow(QMainWindow):
                 it = self._apply_overrides_to_item(raw)
 
                 if it.week_num is None:
-                    parent = co_sections.get(_co_label_for_item(it)) or unknown_node
+                    parent = co_sections.get(it.section) or unknown_node
                 else:
-                    if it.section in {"Overview", "Lecture Resources", "Discussions", "Assignments", "Summary"}:
+                    if it.section in set(WEEK_BUCKETS):
                         parent = ensure_week_section(it.week_num, it.section)
                     else:
                         parent = unknown_node
@@ -4473,15 +4446,32 @@ class MainWindow(QMainWindow):
                 ids.append(LMSid.strip())
         return sorted(set(ids))
 
+    def selected_converted_entries(self) -> list[dict]:
+        entries: list[dict] = []
+        for item in self.tree.selectedItems():
+            d = item.data(0, Qt.UserRole)
+            if isinstance(d, dict) and d.get("ref"):
+                entries.append({
+                    "kind": str(d.get("kind") or "").strip(),
+                    "ref": str(d.get("ref") or "").strip(),
+                    "title": str(d.get("title") or "").strip(),
+                })
+        # de-dupe
+        seen = set()
+        out: list[dict] = []
+        for e in entries:
+            key = (e.get("kind"), e.get("ref"), e.get("title"))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(e)
+        return out
+
     def parse_move_target(self, text: str) -> tuple[int | None, str] | None:
         text = text.strip()
         if not text or text == "Move to...":
             return None
 
-        if text == "Course Overview":
-            return (None, "Course Overview")
-
-        # legacy support (older sessions)
         if text.startswith("Course Overview >"):
             sec = text.split(">", 1)[1].strip()
             return (None, sec) if sec else None
@@ -4501,49 +4491,201 @@ class MainWindow(QMainWindow):
         return None
 
     def apply_move(self):
-        if self.view_mode.currentText().strip() != "Expected Manifest":
-            QMessageBox.information(self, "Not available", "Moves are only available in Expected Manifest.")
-            return
+        mode = self.view_mode.currentText().strip()
 
         target_text = self.move_combo.currentText()
         target = self.parse_move_target(target_text)
         if target is None:
             return
 
-        lms_ids = self.selected_lms_ids()
-        if not lms_ids:
-            QMessageBox.information(self, "No selection", "Select one or more items in the tree.")
+        # Expected Manifest: persist overrides (pre-conversion).
+        if mode == "Expected Manifest":
+            lms_ids = self.selected_lms_ids()
+            if not lms_ids:
+                QMessageBox.information(self, "No selection", "Select one or more items in the tree.")
+                return
+
+            week, section = target
+            before = {k: dict(self.overrides.get(k, {})) for k in lms_ids}
+            for LMSid in lms_ids:
+                self.overrides[LMSid] = {"week": week, "section": section}
+            after = {k: dict(self.overrides.get(k, {})) for k in lms_ids}
+
+            self.undo_stack.append(MoveAction(lms_ids=lms_ids, before=before, after=after))
+            self.redo_stack.clear()
+            self.undo_btn.setEnabled(True)
+            self.redo_btn.setEnabled(False)
+
+            self.save_overrides()
+            self._mark_session_dirty()
+            self.populate_tree()
+            self.log.appendPlainText(f"Moved {len(lms_ids)} item(s) to: {target_text}")
+            self._sync_move_controls()
             return
 
+        # Converted: move/place references inside the converted cartridge (post-conversion).
+        if mode == "Converted":
+            entries = self.selected_converted_entries()
+            if not entries:
+                QMessageBox.information(self, "No selection", "Select one or more items in the tree.")
+                return
+            try:
+                self._apply_move_to_converted(entries, target)
+                self.log.appendPlainText(f"Applied move to Converted: {len(entries)} item(s) -> {target_text}")
+            except Exception:
+                tb = traceback.format_exc()
+                self.log.appendPlainText("\nERROR while applying move to Converted:\n" + tb)
+                QMessageBox.critical(self, "Move failed", "See log for details.")
+            finally:
+                self._sync_move_controls()
+            return
+
+        QMessageBox.information(self, "Not available", "Moves are available in Expected Manifest or Converted Manifest.")
+        return
+
+    def _apply_move_to_converted(self, entries: list[dict], target: tuple[int | None, str]) -> None:
+        """Apply a move/placement directly to the currently loaded converted cartridge."""
+        if not self.out_reader_state or not self.out_reader_state.manifest_path or not self.out_reader_state.manifest_path.exists():
+            raise RuntimeError("No Converted cartridge is loaded.")
+        if not self.out_path_last or not self.out_path_last.exists():
+            raise RuntimeError("No Converted .imscc path is available.")
+
         week, section = target
+        mp = self.out_reader_state.manifest_path
 
-        before = {k: dict(self.overrides.get(k, {})) for k in lms_ids}
-        label = None
+        raw = mp.read_text(encoding="utf-8", errors="replace")
+        tree = ET.ElementTree(ET.fromstring(raw))
+        root = tree.getroot()
+
+        def _ns_of(tag: str) -> str:
+            if tag.startswith("{") and "}" in tag:
+                return tag.split("}", 1)[0][1:]
+            return ""
+
+        ns_uri = _ns_of(root.tag)
+
+        def _q(name: str) -> str:
+            return f"{{{ns_uri}}}{name}" if ns_uri else name
+
+        def _title_of_item(item_el: ET.Element) -> str:
+            t = item_el.find(_q("title"))
+            return ((t.text or "").strip() if t is not None else "")
+
+        def _find_parent(el: ET.Element, needle: ET.Element) -> ET.Element | None:
+            for child in list(el):
+                if child is needle:
+                    return el
+                got = _find_parent(child, needle)
+                if got is not None:
+                    return got
+            return None
+
+        # Locate the main organization and the target section item.
+        org_el = root.find(".//" + _q("organizations") + "/" + _q("organization"))
+        if org_el is None:
+            raise RuntimeError("imsmanifest.xml has no <organizations>/<organization>.")
+
+        def _find_item_by_title(root_item: ET.Element, title: str) -> ET.Element | None:
+            for it in root_item.findall(".//" + _q("item")):
+                if _title_of_item(it) == title:
+                    return it
+            return None
+
+        # Course Overview root item: best-effort match
+        co_root = None
+        for it in org_el.findall(".//" + _q("item")):
+            t = _title_of_item(it)
+            if t and "Course Overview" in t:
+                co_root = it
+                break
+        if co_root is None:
+            # fallback: first top-level item
+            tops = org_el.findall(_q("item"))
+            co_root = tops[0] if tops else None
+        if co_root is None:
+            raise RuntimeError("Could not locate Course Overview root item.")
+
+        target_parent: ET.Element | None = None
         if week is None:
-            lab = self.label_combo.currentText().strip()
-            if lab and lab != "Label...":
-                label = lab
+            # Course Overview section
+            for child in co_root.findall(_q("item")):
+                if _title_of_item(child) == section:
+                    target_parent = child
+                    break
+        else:
+            wk_title = f"Week {int(week)}"
+            wk_root = _find_item_by_title(org_el, wk_title)
+            if wk_root is not None:
+                for child in wk_root.findall(_q("item")):
+                    if _title_of_item(child) == section:
+                        target_parent = child
+                        break
 
-        for LMSid in lms_ids:
-            payload = {"week": week, "section": section}
-            if label is not None:
-                payload["label"] = label
-            else:
-                # avoid stale label when switching from Course Overview to weeks
-                payload.pop("label", None)
-            self.overrides[LMSid] = payload
-        after = {k: dict(self.overrides.get(k, {})) for k in lms_ids}
+        if target_parent is None:
+            raise RuntimeError(f"Target section not found in Converted manifest: {target}")
 
-        self.undo_stack.append(MoveAction(lms_ids=lms_ids, before=before, after=after))
-        self.redo_stack.clear()
-        self.undo_btn.setEnabled(True)
-        self.redo_btn.setEnabled(False)
+        # Helpers: move an existing <item> node, or create a new <item> pointing to a <resource>.
+        def _move_item_node(item_el: ET.Element) -> None:
+            parent = _find_parent(org_el, item_el)
+            if parent is None:
+                return
+            try:
+                parent.remove(item_el)
+            except Exception:
+                return
+            target_parent.append(item_el)
 
-        self.save_overrides()
-        self._mark_session_dirty()
-        self.populate_tree()
-        self.log.appendPlainText(f"Moved {len(lms_ids)} item(s) to: {target_text}")
-        self._sync_move_controls()
+        def _place_resource(resource_id: str, title: str) -> None:
+            new_item = ET.Element(_q("item"))
+            new_item.set("identifier", "PPC_UI_" + uuid.uuid4().hex[:10])
+            new_item.set("identifierref", resource_id)
+            t = ET.SubElement(new_item, _q("title"))
+            t.text = title or resource_id
+            target_parent.append(new_item)
+
+        # Apply each selected entry with no extra inference.
+        for e in entries:
+            kind = (e.get("kind") or "").strip()
+            ref = (e.get("ref") or "").strip()
+            title = (e.get("title") or "").strip()
+            if not ref:
+                continue
+
+            if kind == "item":
+                # Find the corresponding <item> element (match by ref + title).
+                found = None
+                for it in org_el.findall(".//" + _q("item")):
+                    ident = (it.get("identifier") or "").strip()
+                    identref = (it.get("identifierref") or "").strip()
+                    if (identref == ref or ident == ref) and (_title_of_item(it) == title):
+                        found = it
+                        break
+                if found is not None:
+                    _move_item_node(found)
+                continue
+
+            # Resource node (or other manifest content): treat ref as a resource identifier.
+            # Avoid placing file hrefs (paths) as identifierrefs.
+            if kind not in {"group", "organization", "file", "href"} and ("/" not in ref and "\\" not in ref and "." not in ref):
+                _place_resource(ref, title)
+
+        # Write back + repack
+        self._indent_etree(root)
+        ET.ElementTree(root).write(str(mp), encoding="utf-8", xml_declaration=True)
+
+        # Refresh cached state
+        try:
+            self.out_reader_state.manifest_tree = ET.parse(mp)
+        except Exception:
+            self.out_reader_state.manifest_tree = None
+
+        # Repack converted cartridge and reload view
+        self._rezip_folder_to_imscc(self.out_reader_state.lms_root, self.out_path_last)
+        try:
+            self.load_converted_cartridge(self.out_path_last, out_model=self.out_model)
+        except Exception:
+            pass
+        self.render_current_view()
 
     def undo_move(self):
         if not self.undo_stack:
@@ -5288,55 +5430,21 @@ class MainWindow(QMainWindow):
             self._preview_file(p)
 
     # ---------- enable/disable logic ----------
-    def _sync_label_controls(self) -> None:
-        """Enable/disable the Course Overview label dropdown and populate options."""
-        try:
-            target = self.parse_move_target(self.move_combo.currentText())
-        except Exception:
-            target = None
-
-        prev_selection = self.label_combo.currentText().strip() if hasattr(self, 'label_combo') else ''
-
-        # Default: disabled / empty
-        self.label_combo.blockSignals(True)
-        try:
-            self.label_combo.clear()
-            self.label_combo.addItem("Label...")
-
-            if target is None:
-                self.label_combo.setEnabled(False)
-                return
-
-            wk, _sec = target
-            if wk is not None:
-                # Labeling is only for Course Overview right now.
-                self.label_combo.setEnabled(False)
-                return
-
-            labels = [s for s in (self.course_overview_labels or []) if str(s).strip()]
-            if not labels:
-                self.label_combo.setEnabled(False)
-                return
-
-            self.label_combo.setEnabled(True)
-            for lab in labels:
-                self.label_combo.addItem(lab)
-
-            if prev_selection and prev_selection in labels:
-                self.label_combo.setCurrentText(prev_selection)
-        finally:
-            self.label_combo.blockSignals(False)
-
     def _sync_move_controls(self) -> None:
-        # Apply Move only works in Expected Manifest, with a target selected, and at least 1 leaf selected.
-        is_pop_view = self.view_mode.currentText().strip() == "Expected Manifest"
+        mode = self.view_mode.currentText().strip()
         target_ok = self.parse_move_target(self.move_combo.currentText()) is not None
-        any_selected = bool(self.selected_lms_ids())
-        self.apply_move_btn.setEnabled(is_pop_view and target_ok and any_selected)
-        try:
-            self._sync_label_controls()
-        except Exception:
-            pass
+
+        if mode == "Expected Manifest":
+            any_selected = bool(self.selected_lms_ids())
+            self.apply_move_btn.setEnabled(target_ok and any_selected)
+            return
+
+        if mode == "Converted":
+            any_selected = bool(self.selected_converted_entries())
+            self.apply_move_btn.setEnabled(target_ok and any_selected)
+            return
+
+        self.apply_move_btn.setEnabled(False)
 
 
     def resizeEvent(self, event):

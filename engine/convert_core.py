@@ -21,7 +21,16 @@ from .cartridge_reader import read_cartridge, CartridgeModel
 
 WEEK_PLAIN = re.compile(r"^\s*week\s*(\d+)\s*$", re.IGNORECASE)
 WEEK_LABELED = re.compile(r"^\s*week\s*(\d+)\s*:\s*(.+)$", re.IGNORECASE)
-WEEK_HEAD = re.compile(r"^\s*week\s*(\d+)\b(?:\s*[:\-]\s*(.*))?$", re.IGNORECASE)
+# Match "Week 2", "Week 2: ...", "Week 2 - ...", and also "Week 2 Discussion ..."
+WEEK_HEAD = re.compile(r"^\s*week\s*(\d+)\b", re.IGNORECASE)
+
+
+# ----------------------------
+# Shared schema constants
+# ----------------------------
+# Import stable, shared names from a dedicated module so UI imports do not
+# break when conversion logic is refactored.
+from .schema_constants import COURSE_OVERVIEW_BUCKETS, WEEK_BUCKETS
 
 
 def load_overrides_json(path: Path) -> dict[str, dict[str, Any]]:
@@ -391,17 +400,41 @@ def _ensure_week_structure(pop_week_item: ET.Element) -> dict[str, ET.Element]:
     return out
 
 
-def _course_overview_label_nodes(pop_course_overview_item: ET.Element) -> dict[str, ET.Element]:
-    """Return label nodes that exist directly under Course Overview in the Populi template.
-
-    Populi templates used by PPC place labeled sections (e.g., "Introduction",
-    "Meet Your Instructor", etc.) directly under "Course Overview". We should
-    not synthesize extra buckets like Pages/Assignments/Discussions/Files here,
-    because that diverges from working templates.
-    """
+def _ensure_course_overview_structure(pop_course_overview_item: ET.Element) -> dict[str, ET.Element]:
+    desired = ["Pages", "Assignments", "Discussions", "Files"]
     existing = {_title_text(c): c for c in _item_children(pop_course_overview_item)}
-    # Filter empty titles
-    return {k: v for k, v in existing.items() if k}
+
+    out: dict[str, ET.Element] = {}
+    for name in desired:
+        if name in existing:
+            out[name] = existing[name]
+            continue
+        # Keep Course Overview subfolders in the IMSCP namespace for the same
+        # reason as week subfolders.
+        new_item = ET.SubElement(pop_course_overview_item, f"{{{IMSCP_V1P1}}}item", attrib={"identifier": _new_id("itm")})
+        t = ET.SubElement(new_item, f"{{{IMSCP_V1P1}}}title")
+        t.text = name
+        out[name] = new_item
+    return out
+
+
+def _pop_map_child_items_by_title(parent_item: ET.Element) -> dict[str, ET.Element]:
+    """Return direct child IMSCP <item> elements keyed by normalized <title> text."""
+    out: dict[str, ET.Element] = {}
+    for ch in _item_children(parent_item):
+        t = _title_text(ch)
+        if not t:
+            continue
+        key = " ".join(t.split()).strip()
+        out[key] = ch
+    return out
+
+
+def _pop_clear_direct_items(parent_item: ET.Element) -> None:
+    """Remove all direct child <item> elements from parent_item."""
+    for ch in list(parent_item):
+        if _is_item(ch):
+            parent_item.remove(ch)
 
 
 def _pop_find_week_items(pop_org: ET.Element) -> dict[int, ET.Element]:
@@ -592,33 +625,22 @@ def convert_lmsraw_with_poptem(
     overrides = overrides or {}
     out_imscc = out_imscc.resolve()
 
-    def override_dest(lms_rid: str) -> tuple[int | None, str, str | None] | None:
+    def override_dest(lms_rid: str) -> tuple[int | None, str] | None:
         ov = overrides.get(lms_rid)
         if not ov:
             return None
         week = ov.get("week")
         section = ov.get("section")
-        label = ov.get("label")
 
-        # section is required for week moves; for Course Overview we accept either:
-        #   section="Course Overview" with label="<label>"
-        # or legacy:
-        #   section="<label>" (no label field)
-        sec = (section.strip() if isinstance(section, str) else "")
-        lab = (label.strip() if isinstance(label, str) else "") or None
+        if not isinstance(section, str) or not section.strip():
+            return None
+        section = section.strip()
 
         if week is None:
-            if not sec:
-                sec = "Course Overview"
-            return (None, sec, lab)
-
+            return (None, section)
         if isinstance(week, int):
-            if not sec:
-                return None
-            return (week, sec, lab)
-
+            return (week, section)
         return None
-
 
     # PPC portable sandbox work dir
     work_dir = _new_work_dir(prefix="lms2pop_")
@@ -693,10 +715,15 @@ def convert_lmsraw_with_poptem(
         for child in list(tmp_resources_el):
             tmp_resources_el.remove(child)
 
-        # Remove identifierref from all items in the template organization skeleton
-        for el in tmp_root.iter():
-            if _is_item(el) and "identifierref" in el.attrib:
-                del el.attrib["identifierref"]
+        # IMPORTANT:
+        # Do NOT blanket-strip identifierref from the template organization skeleton.
+        # The Populi templates use a specific folder-and-leaf pattern:
+        #   Week N -> (Overview/Lecture Resources/Discussions/Assignments/Summary) buckets -> leaf items (identifierref)
+        #   Start Here: Course Overview -> (Intro/Meet/Guide/Introduce ...) sections -> leaf items (identifierref)
+        #
+        # If we remove identifierrefs wholesale, we then have to recreate the entire schema.
+        # Instead, we preserve the template schema and only clear the leaf items in the
+        # buckets/sections that we repopulate below.
 
         # Keep the modified template tree in-memory as the output manifest tree.
         # (We write it to disk once at the end, after all edits.)
@@ -728,14 +755,137 @@ def convert_lmsraw_with_poptem(
         if pop_course_overview is None:
             raise ValueError("Pop template missing 'Course Overview' item")
 
-        course_labels = _course_overview_label_nodes(pop_course_overview)
+        # Map template Course Overview sections (e.g., "Introduction", "Meet Your Instructor", etc.)
+        # and clear their existing leaf items so we can repopulate without changing the schema.
+        pop_co_sections = _pop_map_child_items_by_title(pop_course_overview)
+        for _sec_el in pop_co_sections.values():
+            _pop_clear_direct_items(_sec_el)
 
+        # Map week bucket containers ("Overview", "Lecture Resources", "Discussions", "Assignments", "Summary", ...)
+        # and clear their existing leaf items.
+        pop_week_buckets: dict[int, dict[str, ET.Element]] = {}
         for _wk, pop_week_item in pop_weeks.items():
-            _ensure_week_structure(pop_week_item)
+            buckets = _pop_map_child_items_by_title(pop_week_item)
+            pop_week_buckets[_wk] = buckets
+            for _b_el in buckets.values():
+                _pop_clear_direct_items(_b_el)
 
         lms_weeks = _find_bb_weeks(lms_root_item)
 
+        # --- Populi-style resource generation ---------------------------------
+        # We generate Populi-compatible resource identifiers and write files into
+        # the same /html, /files, /discussions, /exams layout used by the templates.
+
+        id_seq = {
+            "lps": 1000,
+            "file": 1000,
+            "r": 1000,
+        }
+
         lms_to_out_id: dict[str, str] = {}
+
+        def _next_lps_id() -> tuple[str, str]:
+            id_seq["lps"] += 1
+            base = f"I_LPS{id_seq['lps']}"
+            return f"{base}_R", f"html/{base}.html"
+
+        def _next_file_id() -> str:
+            id_seq["file"] += 1
+            return f"I_f{id_seq['file']}"
+
+        def _next_r_id(suffix: str) -> tuple[str, str]:
+            id_seq["r"] += 1
+            rid = f"R_{id_seq['r']}_{suffix}"
+            # discussion/assessment files omit the suffix in the filename in the templates
+            base = f"R_{id_seq['r']}"
+            if suffix == "DT":
+                return rid, f"discussions/{base}.xml"
+            return rid, f"exams/{base}.xml"
+
+        def _ensure_dir_for(rel_href: str) -> None:
+            (out_dir / Path(rel_href)).parent.mkdir(parents=True, exist_ok=True)
+
+        def _read_first_resource_file(lms_res: ET.Element) -> bytes | None:
+            for f in lms_res.findall("{*}file"):
+                href = (f.attrib.get("href") or "").strip()
+                if not href:
+                    continue
+                p = lms_dir / href
+                if p.is_file():
+                    return p.read_bytes()
+            href = (lms_res.attrib.get("href") or "").strip()
+            if href:
+                p = lms_dir / href
+                if p.is_file():
+                    return p.read_bytes()
+            return None
+
+        def _read_first_html_file(lms_res: ET.Element) -> bytes | None:
+            # Prefer an explicit HTML/HTM file under <file>, fall back to <resource href>.
+            candidates: list[str] = []
+            for f in lms_res.findall("{*}file"):
+                href = (f.attrib.get("href") or "").strip()
+                if href:
+                    candidates.append(href)
+            rhref = (lms_res.attrib.get("href") or "").strip()
+            if rhref:
+                candidates.append(rhref)
+            for href in candidates:
+                hl = href.lower()
+                if hl.endswith((".html", ".htm", ".xhtml")):
+                    p = lms_dir / href
+                    if p.is_file():
+                        return p.read_bytes()
+            return None
+
+        def _copy_file_to_files_folder(lms_res: ET.Element) -> str | None:
+            # Choose the first non-HTML file in the resource and copy it into /files.
+            # If none exists, fall back to any file.
+            files: list[str] = []
+            for f in lms_res.findall("{*}file"):
+                href = (f.attrib.get("href") or "").strip()
+                if href:
+                    files.append(href)
+            if not files:
+                rhref = (lms_res.attrib.get("href") or "").strip()
+                if rhref:
+                    files.append(rhref)
+            if not files:
+                return None
+
+            chosen = None
+            for href in files:
+                hl = href.lower()
+                if not hl.endswith((".html", ".htm", ".xhtml")):
+                    chosen = href
+                    break
+            if chosen is None:
+                chosen = files[0]
+
+            src = lms_dir / chosen
+            if not src.is_file():
+                return None
+
+            name = src.name
+            dst_rel = Path("files") / name
+            dst = out_dir / dst_rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+
+            # Avoid collisions by prefixing with an incrementing counter.
+            if dst.exists():
+                stem = dst.stem
+                suf = dst.suffix
+                i = 2
+                while True:
+                    alt = out_dir / "files" / f"{stem}_{i}{suf}"
+                    if not alt.exists():
+                        dst = alt
+                        dst_rel = Path("files") / alt.name
+                        break
+                    i += 1
+
+            shutil.copy2(src, dst)
+            return str(dst_rel).replace("\\", "/")
 
         def ensure_out_resource(lms_rid: str) -> str:
             if lms_rid in lms_to_out_id:
@@ -745,14 +895,131 @@ def convert_lmsraw_with_poptem(
             if lms_res is None:
                 raise KeyError(f"LMS resource not found: {lms_rid}")
 
-            new_id = _new_id("lmsres_")
-            new_res = _clone_resource_with_new_id(lms_res, new_id)
-            out_resources_el.append(new_res)
+            kind = _classify_bb_resource(lms_res)
 
-            _copy_bb_resource_files(lms_dir, lms_res, out_dir, logger=logger)
+            if kind == "discussion":
+                rid, rel = _next_r_id("DT")
+                payload = _read_first_resource_file(lms_res) or b""
+                try:
+                    payload = _normalize_discussion_xml_to_populi_style(payload)
+                except Exception:
+                    pass
+                _ensure_dir_for(rel)
+                (out_dir / rel).write_bytes(payload)
 
-            lms_to_out_id[lms_rid] = new_id
-            return new_id
+                res_el = ET.SubElement(out_resources_el, f"{{{IMSCP_V1P1}}}resource", attrib={
+                    "identifier": rid,
+                    "type": "imsdt_xmlv1p1",
+                })
+                f_el = ET.SubElement(res_el, f"{{{IMSCP_V1P1}}}file")
+                f_el.attrib["href"] = rel
+
+                lms_to_out_id[lms_rid] = rid
+                return rid
+
+            if kind == "assessment":
+                rid, rel = _next_r_id("A")
+                payload = _read_first_resource_file(lms_res) or b""
+                _ensure_dir_for(rel)
+                (out_dir / rel).write_bytes(payload)
+
+                res_el = ET.SubElement(out_resources_el, f"{{{IMSCP_V1P1}}}resource", attrib={
+                    "identifier": rid,
+                    "type": "imsqti_xmlv1p2/imscc_xmlv1p1/assessment",
+                })
+                f_el = ET.SubElement(res_el, f"{{{IMSCP_V1P1}}}file")
+                f_el.attrib["href"] = rel
+
+                lms_to_out_id[lms_rid] = rid
+                return rid
+
+            if kind == "page":
+                rid, rel = _next_lps_id()
+                payload = _read_first_html_file(lms_res) or b""
+                _ensure_dir_for(rel)
+                (out_dir / rel).write_bytes(payload)
+
+                res_el = ET.SubElement(out_resources_el, f"{{{IMSCP_V1P1}}}resource", attrib={
+                    "identifier": rid,
+                    "type": "webcontent",
+                })
+                f_el = ET.SubElement(res_el, f"{{{IMSCP_V1P1}}}file")
+                f_el.attrib["href"] = rel
+
+                lms_to_out_id[lms_rid] = rid
+                return rid
+
+            # Default: treat as a file-only webcontent resource
+            rid = _next_file_id()
+            rel = _copy_file_to_files_folder(lms_res)
+            if rel is None:
+                # Fallback to an empty webcontent resource (should be rare)
+                rel = f"files/{rid}.bin"
+                _ensure_dir_for(rel)
+                (out_dir / rel).write_bytes(b"")
+
+            res_el = ET.SubElement(out_resources_el, f"{{{IMSCP_V1P1}}}resource", attrib={
+                "identifier": rid,
+                "type": "webcontent",
+            })
+            f_el = ET.SubElement(res_el, f"{{{IMSCP_V1P1}}}file")
+            f_el.attrib["href"] = rel
+
+            lms_to_out_id[lms_rid] = rid
+            return rid
+
+        # --- Placement helpers ----------------------------------------------
+
+        def _extract_week_from_title(title: str) -> int | None:
+            m = WEEK_HEAD.match(title or "")
+            if not m:
+                return None
+            try:
+                n = int(m.group(1))
+            except Exception:
+                return None
+            return n if n > 0 else None
+
+        def _is_course_overview_relevant(title: str, kind: str) -> bool:
+            """Heuristic: only a small subset of Start Here items belong in Course Overview."""
+            low = (title or "").strip().lower()
+            if not low:
+                return False
+            # If it looks like week content, do not treat as course overview.
+            if WEEK_HEAD.match(low):
+                return False
+            # Common course-overview keywords
+            co_keywords = (
+                "start here", "welcome", "orientation", "getting started",
+                "course guide", "online course", "syllabus", "schedule",
+                "policies", "netiquette", "course expectations",
+                "introduce yourself", "icebreaker", "introduction discussion",
+                "meet your instructor", "instructor", "contact", "office hours",
+                "bio", "about me", "about your instructor"
+            )
+            if any(k in low for k in co_keywords):
+                return True
+            # Discussions/assessments can belong in Course Overview if explicitly intro/guide related
+            if kind in ("discussion", "assessment") and any(k in low for k in ("introduce", "icebreaker", "syllabus", "course guide", "orientation")):
+                return True
+            # File-only items are rarely course overview unless clearly guide/syllabus/instructor
+            if kind == "file" and any(k in low for k in ("syllabus", "course guide", "netiquette", "instructor", "contact")):
+                return True
+            return False
+
+        def _fallback_co_section(title: str, kind: str) -> ET.Element:
+            # Keyword routing into template Course Overview sections when possible.
+            low = title.lower()
+            for key in pop_co_sections.keys():
+                kl = key.lower()
+                if "meet" in low and "instructor" in low and "meet" in kl:
+                    return pop_co_sections[key]
+                if "introduce" in low and "yourself" in low and "introduce" in kl:
+                    return pop_co_sections[key]
+                if any(k in low for k in ("syllabus", "course guide", "online course")) and ("guide" in kl or "course" in kl):
+                    return pop_co_sections[key]
+            # Default to the first section
+            return next(iter(pop_co_sections.values()))
 
         def place_with_override_or_fallback(
             *,
@@ -761,46 +1028,37 @@ def convert_lmsraw_with_poptem(
             out_id: str,
             fallback_week: int | None,
             fallback_section: str,
-            fallback_label: str | None = None,
         ) -> None:
             dest = override_dest(lms_rid)
             if dest is not None:
-                wk, sec, lab = dest
+                wk, sec = dest
                 if wk is None:
-                    # Course Overview: place under a template label node when possible.
-                    label_name = lab or (sec if sec != "Course Overview" else None)
-                    target = course_labels.get(label_name or "") if label_name else None
-                    if target is None:
-                        target = pop_course_overview
+                    target = pop_co_sections.get(sec) or next(iter(pop_co_sections.values()))
                     _append_item(target, title, out_id)
                 else:
-                    pop_week = pop_weeks.get(wk)
-                    if pop_week is not None:
-                        wk_sections = _ensure_week_structure(pop_week)
-                        target = wk_sections.get(sec) or wk_sections["Lecture Resources"]
+                    buckets = pop_week_buckets.get(wk)
+                    if buckets is not None:
+                        target = buckets.get(sec) or buckets.get("Lecture Resources") or next(iter(buckets.values()))
                         _append_item(target, title, out_id)
                     else:
-                        _append_item(pop_course_overview, title, out_id)
+                        target = next(iter(pop_co_sections.values()))
+                        _append_item(target, title, out_id)
                 return
 
-            # No override: use fallback behavior.
             if fallback_week is None:
-                # Course Overview: try to place under a label if provided and exists; else under root.
-                if fallback_label:
-                    target = course_labels.get(fallback_label)
-                    if target is not None:
-                        _append_item(target, title, out_id)
-                        return
-                _append_item(pop_course_overview, title, out_id)
-            else:
-                pop_week = pop_weeks.get(fallback_week)
-                if pop_week is not None:
-                    wk_sections = _ensure_week_structure(pop_week)
-                    target = wk_sections.get(fallback_section) or wk_sections["Lecture Resources"]
-                    _append_item(target, title, out_id)
-                else:
-                    _append_item(pop_course_overview, title, out_id)
+                # Route course-level items into a best-fit Course Overview section.
+                kind = _classify_bb_resource(lms_res_by_id[lms_rid])
+                target = _fallback_co_section(title, kind)
+                _append_item(target, title, out_id)
+                return
 
+            buckets = pop_week_buckets.get(fallback_week)
+            if buckets is None:
+                target = next(iter(pop_co_sections.values()))
+                _append_item(target, title, out_id)
+                return
+            target = buckets.get(fallback_section) or buckets.get("Lecture Resources") or next(iter(buckets.values()))
+            _append_item(target, title, out_id)
 
         # 1) Course Overview
         start_here = None
@@ -811,53 +1069,41 @@ def convert_lmsraw_with_poptem(
 
         if start_here is not None:
 
-            def _norm_label(s: str) -> str:
-                return " ".join((s or "").strip().lower().split())
-
-            _course_label_norm = {_norm_label(k): k for k in course_labels.keys()}
-
-            def ingest_bb_subtree_into_course_overview(node: ET.Element, current_label: str | None = None) -> None:
-                """Walk the Blackboard Course Overview subtree and place leaf resources.
-
-                Blackboard exports typically represent Course Overview sections like
-                'Meet Your Instructor' as a container <item> with no identifierref, and
-                the actual content leaves beneath it as 'Content' / ultraDocumentBody items.
-
-                To match the working Populi templates, we propagate the nearest matching
-                label title from ancestors down to leaf resources.
-                """
+            def ingest_bb_subtree_into_course_overview(node: ET.Element) -> None:
                 for child in _item_children(node):
                     t = _title_text(child)
-                    idref = (child.attrib.get('identifierref') or '').strip()
-
-                    # If this is a container that matches a template label, update context.
-                    next_label = current_label
-                    if t:
-                        maybe = _course_label_norm.get(_norm_label(t))
-                        if maybe:
-                            next_label = maybe
+                    idref = (child.attrib.get("identifierref") or "").strip()
 
                     if idref and idref in lms_res_by_id:
+                        # Always include the resource in the manifest so it appears in Course Files,
+                        # but only *link* it into Course Overview if it is truly overview-level.
                         out_id = ensure_out_resource(idref)
+                        kind = _classify_bb_resource(lms_res_by_id[idref])
 
-                        # Prefer the propagated label context; fall back to matching the leaf title.
-                        fb_label = next_label
-                        if fb_label is None and t:
-                            fb_label = _course_label_norm.get(_norm_label(t))
+                        # If the title indicates a specific week, route it into that week instead of Course Overview.
+                        wk_guess = _extract_week_from_title(t)
+                        if wk_guess is not None and wk_guess in pop_week_buckets:
+                            place_with_override_or_fallback(
+                                lms_rid=idref,
+                                title=t,
+                                out_id=out_id,
+                                fallback_week=wk_guess,
+                                fallback_section="Lecture Resources",
+                            )
+                        else:
+                            if _is_course_overview_relevant(t, kind):
+                                # Route course-level items into a best-fit Course Overview section.
+                                place_with_override_or_fallback(
+                                    lms_rid=idref,
+                                    title=t,
+                                    out_id=out_id,
+                                    fallback_week=None,
+                                    fallback_section="Pages",
+                                )
 
-                        place_with_override_or_fallback(
-                            lms_rid=idref,
-                            title=t,
-                            out_id=out_id,
-                            fallback_week=None,
-                            fallback_section='Course Overview',
-                            fallback_label=fb_label,
-                        )
-
-                    ingest_bb_subtree_into_course_overview(child, next_label)
+                    ingest_bb_subtree_into_course_overview(child)
 
             ingest_bb_subtree_into_course_overview(start_here)
-
         else:
             logger("Warning: LMS 'Start Here: Course Overview' not found")
 
@@ -962,177 +1208,15 @@ def convert_lmsraw_with_poptem(
                         fallback_section="Discussions",
                     )
 
-        # 4) Remove question bank resources from output
-        # NOTE: Do not drop question bank or any other LMS resources.
-# Unmapped content should be surfaced under Unclaimed/Unsorted instead of removed.
-
-
-        # --- Unclaimed / Unsorted sweep ------------------------------------
-        # Ensure EVERY file from the LMS import ends up referenced in the output manifest.
-        # Anything not placed by the normal mapping logic is placed under Unclaimed / Unsorted,
-        # grouped by template reference type when possible, otherwise by file extension.
-
-        def _ensure_child_item(parent: ET.Element, title: str) -> ET.Element:
-            for c in _item_children(parent):
-                if _title_text(c).strip() == title:
-                    return c
-            new_item = ET.SubElement(parent, f"{{{IMSCP_V1P1}}}item", attrib={"identifier": _new_id("itm")})
-            t_el = ET.SubElement(new_item, f"{{{IMSCP_V1P1}}}title")
-            t_el.text = title
-            return new_item
-
-        def _bucket_for_extension(relpath: str) -> str:
-            ext = Path(relpath).suffix.lower().lstrip(".")
-            if ext in ("pdf",):
-                return "PDF"
-            if ext in ("ppt", "pptx"):
-                return "PowerPoint"
-            if ext in ("doc", "docx"):
-                return "Word"
-            if ext in ("xls", "xlsx"):
-                return "Excel"
-            if ext in ("xml", "dat"):
-                return "XML / Data"
-            if ext in ("html", "htm"):
-                return "HTML"
-            if ext in ("jpg", "jpeg", "png", "gif", "svg", "webp"):
-                return "Images"
-            if ext in ("mp3", "wav", "m4a", "ogg", "flac"):
-                return "Audio"
-            if ext in ("mp4", "mov", "m4v", "webm", "avi"):
-                return "Video"
-            if ext:
-                return ext.upper()
-            return "Other"
-
-        def _bucket_for_resource(lms_res_el: ET.Element) -> str:
-            rtype = (lms_res_el.attrib.get("type") or "").strip()
-            rtype_l = rtype.lower()
-            # If the type matches something the template already uses, prefer grouping by that reference type.
-            if rtype and (rtype in template_types):
-                if "discussion" in rtype_l:
-                    return "Discussion"
-                if "assignment" in rtype_l:
-                    return "Assignment"
-                if "syllabus" in rtype_l or "course" in rtype_l or "reference" in rtype_l:
-                    return "Syllabus / Reference"
-                short = re.split(r"[/:\-]", rtype)[-1].strip() or rtype
-                return f"Reference Type: {short}"
-            # Otherwise, group by the dominant file extension
-            for f in lms_res_el.findall("{*}file"):
-                href = (f.attrib.get("href") or "").strip()
-                if href:
-                    return _bucket_for_extension(href)
-            rhref = (lms_res_el.attrib.get("href") or "").strip()
-            if rhref:
-                return _bucket_for_extension(rhref)
-            return "Other"
-
-        unclaimed_root = _ensure_child_item(pop_course_overview, "Unclaimed / Unsorted")
-
-        # 1) Add any LMS resources that were never cloned/placed
-        for lms_rid, lms_res in lms_res_by_id.items():
+        # --- Ensure all LMS resources are represented ----------------------
+        # We keep the template organization schema intact (no extra "Unclaimed" tree).
+        # Any LMS resources not mapped into the organization are still emitted as
+        # Populi-style <resource> entries so they remain available in Course Files.
+        for lms_rid in lms_res_by_id.keys():
             if lms_rid in lms_to_out_id:
                 continue
-            out_rid = ensure_out_resource(lms_rid)
+            ensure_out_resource(lms_rid)
 
-            bucket = _bucket_for_resource(lms_res)
-            bucket_item = _ensure_child_item(unclaimed_root, bucket)
-
-            new_item = ET.SubElement(
-                bucket_item,
-                f"{{{IMSCP_V1P1}}}item",
-                attrib={"identifier": _new_id("itm"), "identifierref": out_rid},
-            )
-            t_el = ET.SubElement(new_item, f"{{{IMSCP_V1P1}}}title")
-            t_el.text = f"Unclaimed: {lms_rid}"
-
-        # 2) Ensure every file in out_dir is referenced by the output manifest.
-        referenced_paths: set[str] = set()
-        for res in out_resources_el.findall("{*}resource"):
-            rhref = (res.attrib.get("href") or "").strip()
-            if rhref:
-                referenced_paths.add(rhref)
-            for f in res.findall("{*}file"):
-                href = (f.attrib.get("href") or "").strip()
-                if href:
-                    referenced_paths.add(href)
-
-        all_out_files: list[str] = []
-        for p in out_dir.rglob("*"):
-            if not p.is_file():
-                continue
-            if p.name.lower() == "imsmanifest.xml":
-                continue
-            all_out_files.append(p.relative_to(out_dir).as_posix())
-
-        missing_refs = sorted({p for p in all_out_files if p not in referenced_paths})
-
-        for rel in missing_refs:
-            bucket = _bucket_for_extension(rel)
-            bucket_item = _ensure_child_item(unclaimed_root, bucket)
-
-            res_id = _new_id("unclaimed_")
-            res_el = ET.SubElement(out_resources_el, f"{{{IMSCP_V1P1}}}resource", attrib={"identifier": res_id, "type": fallback_type})
-            ET.SubElement(res_el, f"{{{IMSCP_V1P1}}}file", attrib={"href": rel})
-            if rel.lower().endswith((".html", ".htm")):
-                res_el.attrib["href"] = rel
-
-            new_item = ET.SubElement(bucket_item, f"{{{IMSCP_V1P1}}}item", attrib={"identifier": _new_id("itm"), "identifierref": res_id})
-            t_el = ET.SubElement(new_item, f"{{{IMSCP_V1P1}}}title")
-            t_el.text = f"Unclaimed file: {Path(rel).name}"
-
-        
-        # --- Final wiring safeguard ---------------------------------------
-        # Populi requires organization items to reference resources via identifierref.
-        # Ensure every output <resource> has at least one <item identifierref="...">.
-        try:
-            # Collect referenced resource IDs from namespaced items
-            referenced: set[str] = set()
-            for it in out_org_el.findall(f".//{{{IMSCP_V1P1}}}item"):
-                rid = it.attrib.get("identifierref")
-                if rid:
-                    referenced.add(rid)
-
-            all_rids = [r.attrib.get("identifier") for r in out_resources_el.findall(f"{{{IMSCP_V1P1}}}resource") if r.attrib.get("identifier")]
-            missing_rids = [rid for rid in all_rids if rid not in referenced]
-
-            if missing_rids:
-                # Ensure Root -> Unclaimed container exists
-                root_item = out_org_el.find(f".//{{{IMSCP_V1P1}}}item[@identifier='root']")
-                if root_item is None:
-                    # fallback: first item under organization
-                    root_item = out_org_el.find(f".//{{{IMSCP_V1P1}}}item")
-                unclaimed_item = None
-                if root_item is not None:
-                    for child in list(root_item):
-                        if child.tag == f"{{{IMSCP_V1P1}}}item":
-                            t = child.find(f"{{{IMSCP_V1P1}}}title")
-                            if t is not None and (t.text or "").strip().lower() in ("unclaimed", "unclaimed / unsorted", "unclaimed/unsorted"):
-                                unclaimed_item = child
-                                break
-                    if unclaimed_item is None:
-                        unclaimed_item = ET.SubElement(root_item, f"{{{IMSCP_V1P1}}}item", attrib={"identifier": _new_id("sec")})
-                        t = ET.SubElement(unclaimed_item, f"{{{IMSCP_V1P1}}}title")
-                        t.text = "Unclaimed / Unsorted"
-
-                    # Add missing resource items
-                    for rid in missing_rids:
-                        r_el = out_resources_el.find(f"{{{IMSCP_V1P1}}}resource[@identifier='{rid}']")
-                        title = rid
-                        if r_el is not None:
-                            f_el = r_el.find(f"{{{IMSCP_V1P1}}}file")
-                            if f_el is not None and f_el.attrib.get("href"):
-                                title = Path(f_el.attrib["href"]).name
-                        _append_item(unclaimed_item, title, rid)
-
-                if logger and missing_rids:
-                    logger(f"Added {len(missing_rids)} unreferenced resource(s) under Unclaimed / Unsorted.")
-        except Exception as e:
-            if logger:
-                logger(f"Final wiring safeguard failed: {e}")
-
-        
         # Normalize discussion resources to match Populi template expectations
         _rewrite_discussion_resources_to_populi_layout(out_root, out_dir, logger=logger)
 
