@@ -32,8 +32,8 @@
     "section": "Discussions"
   },
   "discussion_topic00003": {
-    "week": 2,
-    "section": "Discussions"
+    "week": null,
+    "section": "Duplicates"
   },
   "discussion_topic00012": {
     "week": 2,
@@ -64,8 +64,8 @@
     "section": "Discussions"
   },
   "discussion_topic00014": {
-    "week": 2,
-    "section": "Discussions"
+    "week": null,
+    "section": "Duplicates"
   },
   "web_content00006": {
     "week": 1,
@@ -224,12 +224,12 @@
     "section": "Overview"
   },
   "weblink00014": {
-    "week": 4,
-    "section": "Lecture Resources"
+    "week": null,
+    "section": "Duplicates"
   },
   "weblink00019": {
-    "week": 2,
-    "section": "Overview"
+    "week": null,
+    "section": "Duplicates"
   },
   "weblink00017": {
     "week": 1,
@@ -321,6 +321,18 @@
   },
   "web_content00025": {
     "week": null,
-    "section": "Course Overview"
+    "section": "Meet Your Instructor"
+  },
+  "web_content00029": {
+    "week": null,
+    "section": "Introduction"
+  },
+  "web_content00030": {
+    "week": null,
+    "section": "Introduction"
+  },
+  "web_content00026": {
+    "week": null,
+    "section": "Introduction"
   }
 }
